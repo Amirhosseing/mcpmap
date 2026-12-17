@@ -75,7 +75,7 @@ func TestInitScopeDetectionsDoctor(t *testing.T) {
 		t.Errorf("doctor code=%d stderr=%s\n%s", code, errOut, out)
 	}
 	code, out, _ = runCLI(t, "version")
-	if code != 0 || !strings.Contains(out, "mcpmap 0.1.0") {
+	if code != 0 || !strings.Contains(out, "mcpmap 0.2.0") {
 		t.Errorf("version = %q", out)
 	}
 	code, out, _ = runCLI(t, "help")
