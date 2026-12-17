@@ -5,6 +5,7 @@
 MCPMap finds shadow MCP servers, A2A agents and OAuth metadata exposed on domains you are **explicitly authorized** to assess, fingerprints them with safe read-only probes, keeps a baseline inventory, and reports exposure risks with an auditable request log.
 
 [![CI](https://github.com/Amirhosseing/mcpmap/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirhosseing/mcpmap/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Amirhosseing/mcpmap)](https://github.com/Amirhosseing/mcpmap/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#limits-and-roadmap)
@@ -277,6 +278,21 @@ mcpmap/
 ├── docs/                   # scope, safety, findings, architecture
 └── .github/workflows/ci.yml
 ```
+
+## Agent Security Stack
+
+MCPMap is the **external ASM** layer of a five-layer open-source stack for securing AI agents and MCP:
+
+| Layer | Project | Purpose |
+|---|---|---|
+| Prevent | [preflight](https://github.com/Amirhosseing/preflight) | Runtime-aware configuration preflight for self-hosted security stacks |
+| Prevent | [agent-preflight](https://github.com/Amirhosseing/agent-preflight) | Offline, zero-execution preflight for AI coding agents and MCP configuration |
+| Detect | [preflight-detect](https://github.com/Amirhosseing/preflight-detect) | Testable detections, fixture replay and SIEM conversion for agent/MCP telemetry |
+| Map identity | [agent-identity-graph](https://github.com/Amirhosseing/agent-identity-graph) | Blast-radius paths from agents to credentials, roles and resources |
+| Respond | [agentir](https://github.com/Amirhosseing/agentir) | Offline DFIR, evidence vault and timeline reconstruction for coding agents |
+| **External ASM** | **[mcpmap](https://github.com/Amirhosseing/mcpmap)** | **Authorized, passive-first discovery of external MCP, A2A and OAuth endpoints** |
+
+Portfolio hub: [@Amirhosseing](https://github.com/Amirhosseing)
 
 ## Contributing
 
