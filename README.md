@@ -244,8 +244,8 @@ Full definitions, false positives and limits are in [docs/findings.md](docs/find
 **Known limits (alpha):**
 
 - No IP-range sweeping, port scanning, DNS brute-force, subdomain wordlists or virtual-host fuzzing.
-- No legacy MCP SSE transport handshake; only Streamable HTTP JSON-RPC (JSON or SSE-framed JSON-RPC responses) on explicit `/mcp` endpoints.
-- `tools/list` pagination cursors are not followed (first page, max 200 tools).
+- No legacy MCP SSE transport handshake (GET `/sse` + message endpoint); only Streamable HTTP JSON-RPC (JSON or SSE-framed JSON-RPC responses) on explicit `/mcp` endpoints.
+- `tools/list` follows `nextCursor` for at most 5 pages, up to 200 tools total; repeated cursors stop pagination. Each page is a normal budgeted, rate-limited, audited request, so low request budgets may truncate pagination.
 - CT sources depend on third-party APIs (`certspotter`, `crt.sh`) and can be rate-limited; the `--passive-fixture` mode is deterministic and offline.
 - A2A probing covers the two common well-known agent-card paths, not arbitrary registries.
 - OAuth protected-resource metadata is probed at the host root, not per-resource path suffix.
@@ -254,7 +254,7 @@ Full definitions, false positives and limits are in [docs/findings.md](docs/find
 
 **Roadmap:**
 
-- v0.2: MCP SSE transport support, tool pagination, CT cache, structured JSONL export, additional A2A registry seeds.
+- v0.2: Legacy MCP SSE transport support, CT cache, structured JSONL export, additional A2A registry seeds.
 - v0.3: Signed inventories and audit logs, scheduled baseline diffs, Slack/webhook alerts, richer TLS chain analysis.
 - Later: optional Shodan/Censys passive import, OAuth flow metadata correlation, enterprise multi-engagement workspace.
 

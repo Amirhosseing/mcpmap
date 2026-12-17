@@ -68,7 +68,7 @@ passive:
 | Field | Default | Meaning |
 |---|---:|---|
 | `requests_per_second` | 2 | Global and per-host pacing interval (`1s / RPS`). Integer or fractional. |
-| `max_requests_per_host` | 6 | Total request budget per host (not per path). A discovered host has 5 candidate paths plus optional `tools/list`, so 6 lets a `/mcp` candidate finish both MCP handshakes. |
+| `max_requests_per_host` | 6 | Total request budget per host (not per path). A discovered host has 5 candidate paths plus optional `tools/list`, so 6 lets a `/mcp` candidate finish `initialize` and the first `tools/list` page. Additional `tools/list` pagination pages (up to 5) need extra budget; otherwise they are skipped and audited. |
 | `max_total_requests` | 100 | Total active requests across the whole scan. Once exhausted, remaining candidates are recorded as `blocked` with budget audit entries. |
 | `timeout_seconds` | 5 | Per-request HTTP client timeout. |
 | `max_response_bytes` | 65536 | Maximum response body bytes read; larger bodies are truncated and noted in the audit log. |

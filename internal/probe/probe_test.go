@@ -282,3 +282,143 @@ func TestParseAuthSchemes(t *testing.T) {
 		t.Error("empty header should return nil")
 	}
 }
+
+func TestProbeMCPPagination(t *testing.T) {
+	var seenMu = make(chan struct{}, 1)
+	seenMu <- struct{}{}
+	var cursors []string
+	var sawToolCall atomic.Bool
+	pages := map[string]map[string]any{
+		"": {
+			"tools": []any{
+				map[string]any{"name": "b_tool", "description": "B"},
+				map[string]any{"name": "a_tool", "description": "A", "annotations": map[string]any{"readOnlyHint": true}},
+			},
+			"nextCursor": "p2",
+		},
+		"p2": {
+			"tools":      []any{map[string]any{"name": "c_tool", "description": "C"}},
+			"nextCursor": "p3",
+		},
+		"p3": {
+			"tools": []any{map[string]any{"name": "d_tool", "description": "D"}},
+		},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Cursor string `json:"cursor"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "tools/call" {
+			sawToolCall.Store(true)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+				"protocolVersion": "2025-06-18", "serverInfo": map[string]any{"name": "paged"},
+			}})
+		case "tools/list":
+			<-seenMu
+			cursors = append(cursors, req.Params.Cursor)
+			seenMu <- struct{}{}
+			res, ok := pages[req.Params.Cursor]
+			if !ok {
+				http.Error(w, "bad cursor", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+		default:
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	audit, _ := openTestAudit(t, now)
+	sc := testScope(t, []scope.Endpoint{{URL: srv.URL + "/mcp", Kind: "mcp"}}, 1000, 20, 20)
+	p := NewProber(sc, audit, func() time.Time { return now })
+	a := p.Probe(context.Background(), candidate(t, srv.URL+"/mcp", inventory.KindMCP))
+	if a.MCP == nil || !a.MCP.Unauthenticated || len(a.MCP.Tools) != 4 {
+		t.Fatalf("paged MCP info = %+v", a.MCP)
+	}
+	wantNames := []string{"a_tool", "b_tool", "c_tool", "d_tool"}
+	for i, want := range wantNames {
+		if a.MCP.Tools[i].Name != want {
+			t.Errorf("tools[%d] = %q, want %q", i, a.MCP.Tools[i].Name, want)
+		}
+	}
+	if a.MCP.Tools[0].ReadOnlyHint == nil || !*a.MCP.Tools[0].ReadOnlyHint {
+		t.Errorf("annotations lost across pagination: %+v", a.MCP.Tools[0])
+	}
+	if audit.Requests() != 4 {
+		t.Errorf("audit requests = %d, want 4 (initialize + 3 tools/list pages)", audit.Requests())
+	}
+	if sawToolCall.Load() {
+		t.Fatal("prober sent tools/call during pagination")
+	}
+	if len(cursors) != 3 || cursors[0] != "" || cursors[1] != "p2" || cursors[2] != "p3" {
+		t.Errorf("cursors = %v", cursors)
+	}
+}
+
+func TestProbeMCPPaginationGuards(t *testing.T) {
+	newServer := func(next string, always bool) *httptest.Server {
+		page := 0
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     any    `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.Method == "initialize" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+					"protocolVersion": "2025-06-18", "serverInfo": map[string]any{"name": "loop"},
+				}})
+				return
+			}
+			page++
+			res := map[string]any{"tools": []any{map[string]any{"name": "tool_" + strconv.Itoa(page)}}}
+			if always {
+				res["nextCursor"] = "cursor_" + strconv.Itoa(page)
+			} else {
+				res["nextCursor"] = "same"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+		}))
+	}
+
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+
+	// A repeated cursor stops after the second page instead of looping.
+	srv := newServer("same", false)
+	defer srv.Close()
+	audit, _ := openTestAudit(t, now)
+	sc := testScope(t, []scope.Endpoint{{URL: srv.URL + "/mcp", Kind: "mcp"}}, 1000, 20, 20)
+	p := NewProber(sc, audit, func() time.Time { return now })
+	a := p.Probe(context.Background(), candidate(t, srv.URL+"/mcp", inventory.KindMCP))
+	if a.MCP == nil || !a.MCP.Unauthenticated || len(a.MCP.Tools) != 2 {
+		t.Fatalf("repeated cursor tools = %+v", a.MCP)
+	}
+	if audit.Requests() != 3 {
+		t.Errorf("repeated cursor requests = %d, want 3", audit.Requests())
+	}
+
+	// A server that keeps issuing new cursors is capped at maxToolPages.
+	srv2 := newServer("", true)
+	defer srv2.Close()
+	audit2, _ := openTestAudit(t, now)
+	sc2 := testScope(t, []scope.Endpoint{{URL: srv2.URL + "/mcp", Kind: "mcp"}}, 1000, 20, 20)
+	p2 := NewProber(sc2, audit2, func() time.Time { return now })
+	a2 := p2.Probe(context.Background(), candidate(t, srv2.URL+"/mcp", inventory.KindMCP))
+	if a2.MCP == nil || len(a2.MCP.Tools) != maxToolPages {
+		t.Fatalf("capped pagination tools = %+v", a2.MCP)
+	}
+	if audit2.Requests() != maxToolPages+1 {
+		t.Errorf("capped pagination requests = %d, want %d", audit2.Requests(), maxToolPages+1)
+	}
+}

@@ -6,9 +6,16 @@ All notable changes to MCPMap are documented here. The format follows [Keep a Ch
 
 ### Planned
 
-- Legacy MCP SSE transport handshake and tools/list pagination.
+- Legacy MCP SSE transport handshake.
 - Signed inventories/audit logs, structured JSONL export, CT cache, additional A2A registry seeds.
 - Optional Shodan/Censys passive import and multi-engagement workspace.
+
+## [0.2.0] - 2026-12-17
+
+### Added
+
+- `tools/list` pagination: MCPMap follows `nextCursor` for up to 5 pages (hard cap 200 tools total), sends the cursor in the JSON-RPC `params`, detects repeated cursors to avoid loops, and keeps every page behind the existing per-host/total budgets, rate limiter, scope checks and JSONL audit log.
+- Pagination tests covering multi-page tool/annotation collection, cursor propagation, repeated-cursor loop protection, page-cap enforcement, audit request counts and the guarantee that no `tools/call` request is sent.
 
 ## [0.1.0] - 2026-12-17
 
@@ -45,9 +52,10 @@ Initial alpha release.
 ### Known limitations
 
 - No CIDR range sweeping, port scanning, DNS brute-force or subdomain wordlists.
-- No legacy MCP SSE transport handshake; tools/list pagination not followed.
+- No legacy MCP SSE transport handshake.
 - CT APIs are third-party and may rate-limit; fixture mode is deterministic/offline.
 - Heuristic findings; unauthenticated tools/list does not imply tools are callable.
 
-[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.1.0

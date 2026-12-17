@@ -282,7 +282,10 @@ func isAuthFailure(status int, header string) bool {
 
 // ---- MCP ----
 
-const maxTools = 200
+const (
+	maxTools     = 200
+	maxToolPages = 5
+)
 
 func (p *Prober) probeMCP(ctx context.Context, c discover.Candidate, a *inventory.Asset) {
 	initReq := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcpmap","version":"0.1.0"}}}`)
@@ -332,62 +335,80 @@ func (p *Prober) probeMCP(ctx context.Context, c discover.Candidate, a *inventor
 	}
 	a.MCP = mcp
 
-	// Read-only tools/list. No tools/call is implemented anywhere in this codebase.
-	toolsReq := []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
-	resp2, body2, err := p.do(ctx, http.MethodPost, c.URL, toolsReq, "application/json, text/event-stream", "application/json")
-	if err != nil {
-		// Budget/network failure after initialize: keep server metadata, do not
-		// claim tools are enumerable without authentication.
-		return
-	}
-	if isAuthFailure(resp2.StatusCode, resp2.Header.Get("WWW-Authenticate")) {
-		mcp.AuthRequired = true
-		mcp.AuthSchemes = parseAuthSchemes(resp2.Header.Get("WWW-Authenticate"))
-		a.MCP = mcp
-		return
-	}
-	msg2, ok2 := parseJSONRPC(body2)
-	if !ok2 {
-		return
-	}
-	if errObj := asMapAny(msg2["error"]); errObj != nil {
-		code := intFromAny(errObj["code"])
-		text := strings.ToLower(strAny(errObj["message"]))
-		if code == -32001 || strings.Contains(text, "auth") || strings.Contains(text, "unauthor") {
-			mcp.AuthRequired = true
-		}
-		a.MCP = mcp
-		return
-	}
-	res2 := asMapAny(msg2["result"])
-	if res2 == nil {
-		return
-	}
+	// Read-only tools/list, following nextCursor within a bounded page count.
+	// No tools/call is implemented anywhere in this codebase.
 	var tools []inventory.Tool
-	for _, item := range sliceAny(res2["tools"]) {
-		if len(tools) >= maxTools {
+	cursor := ""
+	seenCursors := map[string]bool{}
+	for page := 0; page < maxToolPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		toolsReq, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 2 + page, "method": "tools/list", "params": params})
+		if err != nil {
+			return
+		}
+		respPage, bodyPage, err := p.do(ctx, http.MethodPost, c.URL, toolsReq, "application/json, text/event-stream", "application/json")
+		if err != nil {
+			// Budget/network failure after initialize: keep server metadata, do not
+			// claim tools are enumerable without authentication.
+			return
+		}
+		if isAuthFailure(respPage.StatusCode, respPage.Header.Get("WWW-Authenticate")) {
+			mcp.AuthRequired = true
+			mcp.AuthSchemes = parseAuthSchemes(respPage.Header.Get("WWW-Authenticate"))
+			a.MCP = mcp
+			return
+		}
+		msgPage, okPage := parseJSONRPC(bodyPage)
+		if !okPage {
+			return
+		}
+		if errObj := asMapAny(msgPage["error"]); errObj != nil {
+			code := intFromAny(errObj["code"])
+			text := strings.ToLower(strAny(errObj["message"]))
+			if code == -32001 || strings.Contains(text, "auth") || strings.Contains(text, "unauthor") {
+				mcp.AuthRequired = true
+			}
+			a.MCP = mcp
+			return
+		}
+		resPage := asMapAny(msgPage["result"])
+		if resPage == nil {
+			return
+		}
+		for _, item := range sliceAny(resPage["tools"]) {
+			if len(tools) >= maxTools {
+				break
+			}
+			tm := asMapAny(item)
+			if tm == nil {
+				continue
+			}
+			name := strings.TrimSpace(strAny(tm["name"]))
+			if name == "" {
+				continue
+			}
+			tool := inventory.Tool{Name: clip(name, 120), Description: clip(strAny(tm["description"]), 220)}
+			if ann := asMapAny(tm["annotations"]); ann != nil {
+				if v, ok := ann["readOnlyHint"].(bool); ok {
+					vv := v
+					tool.ReadOnlyHint = &vv
+				}
+				if v, ok := ann["destructiveHint"].(bool); ok {
+					vv := v
+					tool.DestructiveHint = &vv
+				}
+			}
+			tools = append(tools, tool)
+		}
+		next := strings.TrimSpace(strAny(resPage["nextCursor"]))
+		if next == "" || next == cursor || seenCursors[next] || len(tools) >= maxTools || page == maxToolPages-1 {
 			break
 		}
-		tm := asMapAny(item)
-		if tm == nil {
-			continue
-		}
-		name := strings.TrimSpace(strAny(tm["name"]))
-		if name == "" {
-			continue
-		}
-		tool := inventory.Tool{Name: clip(name, 120), Description: clip(strAny(tm["description"]), 220)}
-		if ann := asMapAny(tm["annotations"]); ann != nil {
-			if v, ok := ann["readOnlyHint"].(bool); ok {
-				vv := v
-				tool.ReadOnlyHint = &vv
-			}
-			if v, ok := ann["destructiveHint"].(bool); ok {
-				vv := v
-				tool.DestructiveHint = &vv
-			}
-		}
-		tools = append(tools, tool)
+		seenCursors[next] = true
+		cursor = next
 	}
 	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 	mcp.Tools = tools
