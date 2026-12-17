@@ -99,7 +99,7 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
 <section class="stats">
   <div class="stat"><b>{{.Findings}}</b><span>Findings</span></div>
   <div class="stat"><b>{{.Hosts}}</b><span>Hosts</span></div>
-  <div class="stat"><b>{{.MCPS}}</b><span>MCP servers</span></div>
+  <div class="stat"><b>{{.MCPs}}</b><span>MCP servers</span></div>
   <div class="stat"><b>{{.A2As}}</b><span>A2A agents</span></div>
   <div class="stat"><b>{{.Requests}}</b><span>HTTP requests</span></div>
   <div class="stat"><b>{{.Skipped}}</b><span>Budget skips</span></div>
