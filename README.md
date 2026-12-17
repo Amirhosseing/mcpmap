@@ -81,6 +81,11 @@ go test ./...
 
 # Compare two saved inventories offline
 ./bin/mcpmap diff inventory.json inventory-2.json
+
+# Optional: sign inventory/audit files with Ed25519 and verify with a pinned public key
+./bin/mcpmap keygen --private mcpmap-private.pem --public mcpmap-public.pem
+./bin/mcpmap sign inventory.json --key mcpmap-private.pem
+./bin/mcpmap verify inventory.json --public-key mcpmap-public.pem
 ```
 
 On Windows PowerShell, use `.\bin\mcpmap.exe`.
@@ -93,6 +98,9 @@ On Windows PowerShell, use `.\bin\mcpmap.exe`.
 | `mcpmap plan` | Passive discovery + candidate inventory only; never sends probes |
 | `mcpmap scan` | Passive discovery, optional `--active` probes, inventory, diff, risk findings, report |
 | `mcpmap diff <old> <new>` | Compare two saved inventory files (text/JSON/Markdown) |
+| `mcpmap keygen` | Generate an Ed25519 key pair for detached file signatures |
+| `mcpmap sign <file>` | Sign an inventory JSON or audit JSONL file into a detached `<file>.sig` |
+| `mcpmap verify <file> --public-key PUB` | Verify a detached signature and file digest before trusting/diffing it |
 | `mcpmap detections` | List the 8 built-in ASM rules (`--json` available) |
 | `mcpmap doctor` | Offline end-to-end self-test with local dummy MCP/A2A/OAuth/TLS servers; checks 8/8 rule coverage |
 | `mcpmap version` | Print version information |
@@ -250,12 +258,13 @@ Full definitions, false positives and limits are in [docs/findings.md](docs/find
 - A2A probing covers the two common well-known agent-card paths, not arbitrary registries.
 - OAuth protected-resource metadata is probed at the host root, not per-resource path suffix.
 - No authentication, no credential handling, no exploitation, no `tools/call`.
+- Signed inventories/audit logs use optional detached Ed25519 files (`<file>.sig`) via `keygen`/`sign`/`verify`; files are unsigned by default and the audit log is not yet hash-chained. `diff`/`scan` do not auto-require signatures — verify before use in your workflow.
 - Findings are heuristics with false positives/negatives; "unauthenticated tools/list" does not mean tools are callable.
 
 **Roadmap:**
 
-- v0.2: Legacy MCP SSE transport support, CT cache, structured JSONL export, additional A2A registry seeds.
-- v0.3: Signed inventories and audit logs, scheduled baseline diffs, Slack/webhook alerts, richer TLS chain analysis.
+- v0.3: Legacy MCP SSE transport support, CT cache, structured JSONL export, additional A2A registry seeds.
+- v0.4: Hash-chained audit logs with per-entry integrity, automatic signature enforcement options, scheduled baseline diffs, Slack/webhook alerts, richer TLS chain analysis.
 - Later: optional Shodan/Censys passive import, OAuth flow metadata correlation, enterprise multi-engagement workspace.
 
 See [CHANGELOG.md](CHANGELOG.md).

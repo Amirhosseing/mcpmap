@@ -57,6 +57,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdScan(append([]string{"--plan-only"}, rest...), stdout, stderr)
 	case "diff":
 		return cmdDiff(rest, stdout, stderr)
+	case "keygen":
+		return cmdKeygen(rest, stdout, stderr)
+	case "sign":
+		return cmdSign(rest, stdout, stderr)
+	case "verify":
+		return cmdVerify(rest, stdout, stderr)
 	case "init-scope":
 		return cmdInitScope(rest, stdout, stderr)
 	case "detections":
@@ -89,6 +95,9 @@ Commands:
   plan         Discover hosts and candidates without sending any probe traffic
   scan         Discover, optionally probe with --active, analyze and report
   diff         Compare two saved inventory files
+  keygen       Generate an Ed25519 key pair for signing inventories/audit logs
+  sign         Sign a file (inventory JSON or audit JSONL) into a detached <file>.sig
+  verify       Verify a detached signature against a file and a pinned public key
   detections   List built-in ASM risk rules
   doctor       Run an offline end-to-end self-test using local dummy servers
   version      Print version information
@@ -457,6 +466,112 @@ func renderDiffMarkdown(d inventory.Diff) string {
 }
 
 // ---------- init-scope ----------
+
+func cmdKeygen(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("keygen", stderr)
+	priv := fs.String("private", "mcpmap-private.pem", "private key output path (PKCS#8 PEM)")
+	pub := fs.String("public", "mcpmap-public.pem", "public key output path (PKIX PEM)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: mcpmap keygen [flags]")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) > 0 {
+		return fail(stderr, fmt.Errorf("keygen takes no positional arguments (got %q)", positional[0]))
+	}
+	keyID, err := inventory.GenerateKeypair(*priv, *pub)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Key ID: %s\nPrivate key: %s\nPublic key: %s\n", keyID, *priv, *pub)
+	return exitOK
+}
+
+func cmdSign(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("sign", stderr)
+	key := fs.String("key", "", "Ed25519 private key PEM path (required)")
+	output := fs.String("output", "", "detached signature output path (default <file>.sig)")
+	fs.StringVar(output, "o", "", "detached signature output path (alias for --output)")
+	nowFlag := fs.String("now", "", "fixed RFC3339 signing time (default now)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: mcpmap sign [flags] <inventory.json|audit.jsonl>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	if strings.TrimSpace(*key) == "" {
+		return fail(stderr, fmt.Errorf("--key is required"))
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(*nowFlag) != "" {
+		t, err := time.Parse(time.RFC3339, *nowFlag)
+		if err != nil {
+			return fail(stderr, fmt.Errorf("invalid --now %q (want RFC3339): %w", *nowFlag, err))
+		}
+		now = t.UTC()
+	}
+	out := *output
+	if out == "" {
+		out = inventory.SignaturePath(positional[0])
+	}
+	sig, err := inventory.SignFile(positional[0], *key, out, now)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Signed %s with key %s; signature written to %s (sha256 %s)\n", positional[0], sig.KeyID, out, sig.SHA256)
+	return exitOK
+}
+
+func cmdVerify(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("verify", stderr)
+	pubKey := fs.String("public-key", "", "Ed25519 public key PEM path (required)")
+	sigPath := fs.String("sig", "", "detached signature path (default <file>.sig)")
+	asJSON := fs.Bool("json", false, "emit signature metadata as JSON")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: mcpmap verify [flags] <inventory.json|audit.jsonl>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	if strings.TrimSpace(*pubKey) == "" {
+		return fail(stderr, fmt.Errorf("--public-key is required"))
+	}
+	sig, err := inventory.VerifyFile(positional[0], *pubKey, *sigPath)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if *asJSON {
+		b, _ := json.MarshalIndent(sig, "", "  ")
+		fmt.Fprintln(stdout, string(b))
+		return exitOK
+	}
+	fmt.Fprintf(stdout, "OK: signature verified for %s (key_id %s, algorithm %s, signed_at %s, sha256 %s)\n", positional[0], sig.KeyID, sig.Algorithm, sig.SignedAt, sig.SHA256)
+	return exitOK
+}
 
 func cmdInitScope(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("init-scope", stderr)

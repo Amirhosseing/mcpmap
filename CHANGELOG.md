@@ -7,8 +7,18 @@ All notable changes to MCPMap are documented here. The format follows [Keep a Ch
 ### Planned
 
 - Legacy MCP SSE transport handshake.
-- Signed inventories/audit logs, structured JSONL export, CT cache, additional A2A registry seeds.
+- Hash-chained audit logs and optional automatic signature enforcement in scan/diff; structured JSONL export, CT cache, additional A2A registry seeds.
 - Optional Shodan/Censys passive import and multi-engagement workspace.
+
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- Detached Ed25519 signing for inventory JSON and audit JSONL files (`mcpmap.signature/v1`):
+  - `mcpmap keygen --private PATH --public PATH` generates PKCS#8/PKIX PEM keys (refuses to overwrite existing files; private key mode 0600 on Unix).
+  - `mcpmap sign <file> --key PRIVATE [--output SIG] [--now RFC3339]` writes `<file>.sig` containing key ID, signing time, filename, file SHA-256 and Ed25519 signature over raw bytes.
+  - `mcpmap verify <file> --public-key PUBLIC [--sig FILE] [--json]` verifies digest and signature, failing on changed file, wrong key ID, unsupported schema/algorithm, missing or invalid signature.
+- Unit and CLI tests covering key generation, overwrite refusal, inventory and audit-file signing/verification, custom signature paths, wrong keys, tampered files and invalid CLI usage.
 
 ## [0.2.0] - 2026-12-17
 
@@ -53,9 +63,11 @@ Initial alpha release.
 
 - No CIDR range sweeping, port scanning, DNS brute-force or subdomain wordlists.
 - No legacy MCP SSE transport handshake.
+- Signatures are detached optional files (`keygen`/`sign`/`verify`); scan/diff do not automatically enforce them, and audit logs are not hash-chained.
 - CT APIs are third-party and may rate-limit; fixture mode is deterministic/offline.
 - Heuristic findings; unauthenticated tools/list does not imply tools are callable.
 
-[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.1.0

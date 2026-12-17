@@ -75,7 +75,7 @@ func TestInitScopeDetectionsDoctor(t *testing.T) {
 		t.Errorf("doctor code=%d stderr=%s\n%s", code, errOut, out)
 	}
 	code, out, _ = runCLI(t, "version")
-	if code != 0 || !strings.Contains(out, "mcpmap 0.2.0") {
+	if code != 0 || !strings.Contains(out, "mcpmap 0.3.0") {
 		t.Errorf("version = %q", out)
 	}
 	code, out, _ = runCLI(t, "help")
@@ -84,6 +84,67 @@ func TestInitScopeDetectionsDoctor(t *testing.T) {
 	}
 	if code, _, _ := runCLI(t, "nope"); code != exitError {
 		t.Errorf("unknown command exit = %d", code)
+	}
+}
+
+func TestSignVerifyCLI(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "inventory.json")
+	if err := os.WriteFile(target, []byte("{\"schema\":\"mcpmap.inventory/v1\",\"assets\":[]}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	priv := filepath.Join(dir, "priv.pem")
+	pub := filepath.Join(dir, "pub.pem")
+	code, out, errOut := runCLI(t, "keygen", "--private", priv, "--public", pub)
+	if code != 0 || !strings.Contains(out, "Key ID:") {
+		t.Fatalf("keygen code=%d stderr=%s out=%s", code, errOut, out)
+	}
+	if code, _, _ := runCLI(t, "keygen", "--private", priv, "--public", pub); code != exitError {
+		t.Errorf("keygen overwrite exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "keygen", "extra"); code != exitError {
+		t.Errorf("keygen positional exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "sign", target); code != exitError {
+		t.Errorf("sign without key exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "sign", target, "--key", priv, "--now", "bad"); code != exitError {
+		t.Errorf("sign invalid now exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "sign"); code != exitError {
+		t.Errorf("sign no args exit = %d", code)
+	}
+	code, out, errOut = runCLI(t, "sign", target, "--key", priv, "--now", "2026-12-17T01:02:03Z")
+	if code != 0 || !strings.Contains(out, "Signed ") || !strings.Contains(out, "inventory.json.sig") {
+		t.Fatalf("sign code=%d stderr=%s out=%s", code, errOut, out)
+	}
+	if _, err := os.Stat(target + ".sig"); err != nil {
+		t.Errorf("signature file missing: %v", err)
+	}
+	code, out, errOut = runCLI(t, "verify", target, "--public-key", pub)
+	if code != 0 || !strings.Contains(out, "OK: signature verified") || !strings.Contains(out, "signed_at 2026-12-17T01:02:03Z") {
+		t.Fatalf("verify code=%d stderr=%s out=%s", code, errOut, out)
+	}
+	code, out, _ = runCLI(t, "verify", target, "--public-key", pub, "--json")
+	var sig struct {
+		Schema string `json:"schema"`
+		KeyID  string `json:"key_id"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &sig) != nil || sig.Schema != "mcpmap.signature/v1" || sig.KeyID == "" {
+		t.Errorf("verify json: code=%d out=%s", code, out)
+	}
+	if code, _, _ := runCLI(t, "verify", target); code != exitError {
+		t.Errorf("verify without public-key exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "verify"); code != exitError {
+		t.Errorf("verify no args exit = %d", code)
+	}
+	// Tampering invalidates verification.
+	if err := os.WriteFile(target, []byte("{\"schema\":\"mcpmap.inventory/v1\",\"assets\":[]} \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runCLI(t, "verify", target, "--public-key", pub); code != exitError {
+		t.Errorf("tampered verify exit = %d, want error", code)
 	}
 }
 
