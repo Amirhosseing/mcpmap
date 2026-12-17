@@ -1,0 +1,26 @@
+# Build outputs
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Real engagement data must never be committed
+/scope.yaml
+/scope.local.yaml
+/inventory*.json
+/audit*.jsonl
+*.audit.jsonl
+/plan*.html
+/plan*.json
+/report*.html
+/report*.json
+/report*.md
+/engagement-*/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Unit and CLI tests (local servers / fixtures only)
+        run: go test ./...
+      - name: Offline doctor self-test (8/8 rules, no public network)
+        run: go run ./cmd/mcpmap doctor
+
+  plan-demo:
+    name: offline plan demo (no target traffic)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Build
+        run: go build -o bin/mcpmap ./cmd/mcpmap
+      - name: Generate passive plan from offline fixture
+        run: |
+          ./bin/mcpmap plan --scope examples/plan-scope.yaml --passive-fixture examples/passive-fixture.json \
+            --out html --output plan.html --now 2026-12-17T00:00:00Z
+          ./bin/mcpmap plan --scope examples/plan-scope.yaml --passive-fixture examples/passive-fixture.json \
+            --out json --output plan.json --now 2026-12-17T00:00:00Z --save-inventory plan-inventory.json
+      - name: Assert plan made no requests and found candidates
+        run: |
+          python3 - <<'PY'
+          import json
+          r = json.load(open('plan.json'))
+          assert r['mode'] == 'plan', r['mode']
+          assert r['summary']['requests'] == 0, r['summary']
+          assert r['summary']['findings'] == 0, r['summary']
+          assert r['summary']['hosts_discovered'] == 2, r['summary']
+          assert r['summary']['assets'] == 10, r['summary']
+          assert all(a['state'] == 'candidate' for a in r['assets'])
+          assert not any('out-of-scope' in a['url'] for a in r['assets'])
+          inv = json.load(open('plan-inventory.json'))
+          assert inv['schema'] == 'mcpmap.inventory/v1' and len(inv['assets']) == 10
+          print('plan demo assertions passed:', r['summary'])
+          PY
+      - name: Upload plan artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcpmap-plan-demo
+          path: |
+            plan.html
+            plan.json
+            plan-inventory.json

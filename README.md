@@ -1,0 +1,291 @@
+# MCPMap
+
+**Passive-first external attack surface discovery for MCP, A2A and AI-agent endpoints.**
+
+MCPMap finds shadow MCP servers, A2A agents and OAuth metadata exposed on domains you are **explicitly authorized** to assess, fingerprints them with safe read-only probes, keeps a baseline inventory, and reports exposure risks with an auditable request log.
+
+[![CI](https://github.com/Amirhosseing/mcpmap/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirhosseing/mcpmap/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#limits-and-roadmap)
+
+```text
+$ mcpmap doctor
+
+MCPMap self-test (local dummy servers + synthetic baseline; no public network)
+scope authorization gate: enforced
+requests to local dummy servers: 5
+assets probed/observed: 6
+findings: 8
+  ASM-001  high     findings=1  MCP server enumerates tools without authentication
+  ASM-002  medium   findings=1  MCP server exposes high-impact tools
+  ASM-003  medium   findings=1  Plaintext HTTP AI endpoint
+  ASM-004  high     findings=1  A2A agent card exposes skills without declared authentication
+  ASM-005  low      findings=1  TLS certificate issue on AI endpoint
+  ASM-006  low      findings=1  OAuth dynamic client registration advertised
+  ASM-007  medium   findings=1  New MCP or A2A asset since baseline
+  ASM-008  high     findings=1  MCP tools or A2A skills/auth changed since baseline
+rule coverage on self-test: 8/8
+status: OK
+```
+
+## Safety model (read this first)
+
+MCPMap is built for **authorized, scope-limited, passive-first** external attack surface management. It is not a general-purpose internet scanner.
+
+1. **Written authorization is a hard gate.** `mcpmap` refuses to load a scope unless `authorization.accepted: true`, `authorized_by`, `contacts` and a non-expired `valid_until` are present.
+2. **Passive-first.** `mcpmap plan` (and `scan` without `--active`) performs discovery and builds a candidate inventory **without sending any requests to targets**. Review the plan before probing.
+3. **Double opt-in for active probes.** Requests are sent only when **both** the scope has `active_probing: true` **and** the CLI is invoked with `--active` (and not `--plan-only`).
+4. **Read-only probes only.** Active mode implements only:
+   - MCP JSON-RPC `initialize` and `tools/list` (two read-only handshakes; **no `tools/call` exists anywhere in the code**),
+   - `GET` of `/.well-known/agent-card.json`, `/.well-known/agent.json`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`,
+   - TLS certificate and HTTP header fingerprinting from those responses.
+5. **Strict scope boundary.** Every request URL, and every redirect target, is checked against `allowed_domains` / `allowed_cidrs`. Out-of-scope redirects are blocked. Loopback/private IPs require `allow_private_addresses: true` **and** an allowed CIDR; link-local/metadata/multicast IPs are **always blocked**. CIDRs authorize literal IP endpoints; MCPMap does **not** sweep IP ranges.
+6. **Rate-limited and budgeted.** Global RPS pacing, per-host and total request caps, response size limit and timeouts come from the scope `limits`. Refused requests are counted and audited.
+7. **Every request is audited.** Active mode writes a JSONL audit log (method, URL, status, bytes, duration, sequence, notes, including `skipped_limit` entries).
+8. **No credentials, no cookies, no auth bypass.** Requests are unauthenticated probes, same as any external client. `TLS verification is disabled for observation only` so self-signed/expired certificates can be fingerprinted; no secrets are sent.
+9. **No proxy.** The HTTP transport ignores `HTTP_PROXY`/`HTTPS_PROXY` so traffic cannot silently leave through an unexpected path.
+
+If you need to test internal services, model them as explicit authorized endpoints and keep `allow_private_addresses` limited to the exact CIDRs. See [docs/SAFETY.md](docs/SAFETY.md).
+
+## Quick start
+
+Requires Go 1.27.5+.
+
+```sh
+git clone https://github.com/Amirhosseing/mcpmap.git
+cd mcpmap
+
+go build -o bin/mcpmap ./cmd/mcpmap
+
+# Offline self-test (local dummy servers; no public network)
+./bin/mcpmap doctor
+go test ./...
+
+# Write an authorization scope template
+./bin/mcpmap init-scope --output scope.yaml
+# Fill in authorization + targets, keep active_probing: false for the first pass.
+
+# Passive plan using an offline fixture (deterministic, no CT/DNS traffic)
+./bin/mcpmap plan --scope examples/plan-scope.yaml --passive-fixture examples/passive-fixture.json \
+  --out html --output plan.html
+
+# Active scan (only after authorization and plan review)
+./bin/mcpmap scan --scope scope.yaml --active --audit audit.jsonl \
+  --save-inventory inventory.json --out html --output report.html --fail-on high
+
+# Next scan compares against the saved inventory automatically
+./bin/mcpmap scan --scope scope.yaml --active --audit audit-2.jsonl \
+  --save-inventory inventory.json --out html --output report-2.html
+
+# Compare two saved inventories offline
+./bin/mcpmap diff inventory.json inventory-2.json
+```
+
+On Windows PowerShell, use `.\bin\mcpmap.exe`.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `mcpmap init-scope` | Write a scope.yaml template to fill in and get authorized |
+| `mcpmap plan` | Passive discovery + candidate inventory only; never sends probes |
+| `mcpmap scan` | Passive discovery, optional `--active` probes, inventory, diff, risk findings, report |
+| `mcpmap diff <old> <new>` | Compare two saved inventory files (text/JSON/Markdown) |
+| `mcpmap detections` | List the 8 built-in ASM rules (`--json` available) |
+| `mcpmap doctor` | Offline end-to-end self-test with local dummy MCP/A2A/OAuth/TLS servers; checks 8/8 rule coverage |
+| `mcpmap version` | Print version information |
+
+### `scan` flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--scope FILE` | required | Authorization scope YAML/JSON |
+| `--active` | false | Send safe active probes; also requires `active_probing: true` in scope |
+| `--plan-only` | false | Discover candidates only; overrides `--active` |
+| `--passive-fixture FILE` | none | Offline passive discovery JSON (skips CT/DNS network calls) |
+| `--audit FILE` | `<output>.audit.jsonl` or `mcpmap-audit.jsonl` | JSONL audit log for active requests/skips |
+| `--out text\|json\|markdown\|html` | text | Report format |
+| `--output/-o FILE` | stdout | Report path |
+| `--fail-on critical\|high\|medium\|low\|none` | high | Exit 2 when findings meet threshold |
+| `--baseline FILE` | none | Previous inventory for diff findings |
+| `--save-inventory FILE` | none | Write current inventory. If it exists and `--baseline` is not set, it is used as baseline. |
+| `--now RFC3339` | now | Fix `generated_at`/`observed_at` for tests/reproducibility |
+
+Exit codes: `0` success, `1` usage/runtime/scope error, `2` findings met `--fail-on`.
+
+Modes shown in reports: `plan` (candidate-only, no requests), `passive` (no probes performed), `active` (safe probes performed).
+
+## Authorization scope
+
+Generate a template with `mcpmap init-scope --output scope.yaml`, or start from [examples/plan-scope.yaml](examples/plan-scope.yaml). See [docs/scope.md](docs/scope.md) for every field.
+
+```yaml
+schema: mcpmap.scope/v1
+engagement: ACME-2026-12
+authorization:
+  accepted: true
+  authorized_by: "Jane Doe, CISO"
+  valid_until: "2027-03-31"
+  contacts: ["security@example.com"]
+allowed_domains: ["example.com"]
+allowed_cidrs: ["203.0.113.0/24"]
+allow_private_addresses: false
+endpoints:
+  - url: "https://mcp.example.com/mcp"
+    kind: "mcp"
+seeds: ["example.com"]
+active_probing: false
+limits:
+  requests_per_second: 2
+  max_requests_per_host: 6
+  max_total_requests: 100
+  timeout_seconds: 5
+  max_response_bytes: 65536
+passive:
+  ct: true
+  dns: true
+  ct_source: certspotter
+```
+
+- `allowed_domains` matches the domain and any subdomain (`example.com`, `mcp.example.com`). Wildcards and IPs are rejected there.
+- `allowed_cidrs` authorizes literal IP endpoints. CIDR ranges are **not** enumerated; there is no port sweep or host discovery.
+- `endpoints` are explicit authorized URLs. `kind` may be `mcp`, `a2a`, `oauth_metadata` or omitted (inferred from path).
+- `active_probing: false` keeps every scan passive even if `--active` is passed.
+- `authorization.valid_until` accepts `YYYY-MM-DD` (valid through end of that UTC day) or RFC3339.
+
+## How discovery and probing work
+
+```text
+Scope (authorization gate) + passive fixture / CT logs / DNS / explicit endpoints
+        │
+        ▼
+Passive discovery                                               no target traffic
+  ├─ seeds + CT (CertSpotter or crt.sh) or offline fixture
+  ├─ DNS resolution (real resolver or fixture)
+  └─ candidate URL generation: /mcp, OAuth metadata, agent cards
+        │
+        ▼  (requires active_probing: true AND --active AND not --plan-only)
+Safe read-only prober                                          rate-limited + audited
+  ├─ MCP: JSON-RPC initialize → tools/list (never tools/call)
+  ├─ A2A: GET agent-card.json (name, skills, securitySchemes, security)
+  ├─ OAuth: GET protected-resource / authorization-server metadata
+  ├─ TLS: version, cipher, cert subject/issuer/SAN/expiry/self-signed/hostname
+  └─ HTTP: status, selected headers, Server
+        │
+        ▼
+Inventory (mcpmap.inventory/v1) ──► optional baseline diff
+        │
+        ▼
+8 ASM risk rules ──► text / JSON / Markdown / HTML report + audit log reference
+```
+
+### Passive discovery
+
+- **With `--passive-fixture`:** no CT or DNS network calls. Fixture JSON:
+  ```json
+  {
+    "certificates": [{"domain": "mcp.demo.test", "issuer": "CN=Demo CA"}],
+    "resolved": {"mcp.demo.test": ["203.0.113.10"], "agent.demo.test": ["203.0.113.11"]},
+    "hostnames": ["extra.demo.test"]
+  }
+  ```
+  Certificates and resolved keys are filtered through the scope; wildcard names are ignored; hosts without resolved IPs are skipped with a warning. Explicit `endpoints` are always included as candidates.
+- **Without a fixture:** for each seed (or allowed domain), MCPMap queries the configured CT source (`certspotter` or `crt.sh`), filters names into allowed domains, resolves them with DNS if `passive.dns: true`, and skips unresolved names. CT providers can rate-limit or be unavailable; the scan continues with seeds/explicit endpoints.
+- **Candidate paths per discovered host:** `/mcp`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/.well-known/agent-card.json`, `/.well-known/agent.json` — five candidates per host. With default `max_requests_per_host: 6`, a discovered host can complete the two MCP handshakes plus metadata GETs inside budget; lower caps cause later requests to be skipped and audited.
+
+### MCP probing
+
+1. `POST` JSON-RPC `initialize` (`protocolVersion: 2025-06-18`, client name `mcpmap`).
+2. If the response is an auth challenge (HTTP 401/403 or `WWW-Authenticate`), record `auth_required` and schemes; stop.
+3. If a JSON-RPC result is returned, record `serverInfo`, `protocolVersion`, `capabilities`, then send `POST tools/list`.
+4. If `tools/list` returns a result without credentials, `unauthenticated: true` and tool metadata (name, description, `readOnlyHint`, `destructiveHint`) are stored. **`tools/call` is never sent.**
+5. If `tools/list` returns an auth challenge/error, mark `auth_required` and keep the initialize metadata. If the budget is exhausted between the two calls, tools stay empty and no unauthenticated claim is made.
+
+Note: "unauthenticated" means **tools are enumerable without credentials**; individual tool calls may still enforce authorization. Treat `ASM-001` as an information-exposure finding and verify call-time authorization manually.
+
+### A2A and OAuth probing
+
+- Agent card parser reads `name`, `description`, `url`, `version`, `skills[].name`, `securitySchemes` keys, `security` requirement keys and `capabilities` keys.
+- OAuth parsers read `issuer`, `authorization_servers`, `scopes_supported`, `registration_endpoint`, `bearer_methods_supported`; any document containing recognized fields is classified as `oauth_metadata`.
+
+## Findings
+
+| ID | Default severity | Title | Trigger |
+|---|---|---|---|
+| ASM-001 | high (critical with high-impact tools) | MCP server enumerates tools without authentication | MCP `tools/list` succeeded without credentials and returned ≥1 tool |
+| ASM-002 | medium | MCP server exposes high-impact tools | Tool name/`destructiveHint` matches high-impact patterns (exec/shell/delete/write/fetch/sql/query/refund/…) |
+| ASM-003 | medium | Plaintext HTTP AI endpoint | Reachable MCP/A2A/OAuth asset over `http://` on a non-loopback host |
+| ASM-004 | high | A2A agent card exposes skills without declared authentication | Agent card lists skills with no `securitySchemes` and no `security` |
+| ASM-005 | low/medium/high | TLS certificate issue | Self-signed/name mismatch (≥low), expiring ≤30 days (≥medium), expired (high) |
+| ASM-006 | low | OAuth dynamic client registration advertised | OAuth metadata includes `registration_endpoint` |
+| ASM-007 | medium | New MCP or A2A asset since baseline | Baseline diff added a reachable MCP/A2A asset |
+| ASM-008 | high | MCP tools or A2A skills/auth changed since baseline | Diff shows tools/skills added/removed, `auth_required`/`unauthenticated` changed |
+
+Full definitions, false positives and limits are in [docs/findings.md](docs/findings.md). Reports include authorization context, request/skip counts, audit log path, assets, findings, hosts and baseline diff.
+
+## Inventory and baseline diff
+
+- Inventory schema `mcpmap.inventory/v1` stores assets keyed by deterministic `asset:<sha256(url)[:12]>`, along with kind, state, HTTP/TLS observations, MCP/A2A/OAuth metadata and `observed_at`.
+- The first active scan can write `--save-inventory inventory.json`; a later scan with the same `--save-inventory` automatically loads the existing file as baseline (or pass `--baseline` explicitly) and writes the updated inventory.
+- Diff detects added/removed URLs and per-URL changes: kind/state/status, MCP tools added/removed, auth state, MCP/A2A versions, A2A skills, security scheme counts, OAuth registration endpoint and TLS certificate hash.
+- `mcpmap diff old.json new.json --out text|json|markdown` works offline.
+
+## Evidence and privacy notes
+
+- Reports contain target URLs, headers, certificate details, MCP server/tool names and A2A skill names. Tool descriptions are clipped to 220 chars; response bodies are capped by `max_response_bytes` and not stored in inventory. Treat reports, inventories and audit logs as confidential.
+- No credentials or cookies are sent. No response bodies are persisted (only parsed metadata).
+- HTML reports auto-escape all untrusted fields via `html/template`.
+- Findings are exposure leads, not proof of exploitability. Confirm ownership and call-time authorization through authorized manual testing.
+
+## Limits and roadmap
+
+**Known limits (alpha):**
+
+- No IP-range sweeping, port scanning, DNS brute-force, subdomain wordlists or virtual-host fuzzing.
+- No legacy MCP SSE transport handshake; only Streamable HTTP JSON-RPC (JSON or SSE-framed JSON-RPC responses) on explicit `/mcp` endpoints.
+- `tools/list` pagination cursors are not followed (first page, max 200 tools).
+- CT sources depend on third-party APIs (`certspotter`, `crt.sh`) and can be rate-limited; the `--passive-fixture` mode is deterministic and offline.
+- A2A probing covers the two common well-known agent-card paths, not arbitrary registries.
+- OAuth protected-resource metadata is probed at the host root, not per-resource path suffix.
+- No authentication, no credential handling, no exploitation, no `tools/call`.
+- Findings are heuristics with false positives/negatives; "unauthenticated tools/list" does not mean tools are callable.
+
+**Roadmap:**
+
+- v0.2: MCP SSE transport support, tool pagination, CT cache, structured JSONL export, additional A2A registry seeds.
+- v0.3: Signed inventories and audit logs, scheduled baseline diffs, Slack/webhook alerts, richer TLS chain analysis.
+- Later: optional Shodan/Censys passive import, OAuth flow metadata correlation, enterprise multi-engagement workspace.
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## Project layout
+
+```text
+mcpmap/
+├── cmd/mcpmap/             # CLI
+├── internal/
+│   ├── scope/              # authorization scope, URL/domain/CIDR guards, expiry
+│   ├── discover/           # CT/DNS/fixture discovery, candidate generation
+│   ├── probe/              # limiter, audit JSONL, safe HTTP/MCP/A2A/OAuth/TLS probes
+│   ├── inventory/          # inventory format, deterministic save/load, baseline diff
+│   ├── risk/               # ASM-001 … ASM-008 findings
+│   ├── report/             # text, JSON, Markdown, HTML renderers
+│   ├── selftest/           # offline doctor using local dummy servers
+│   └── version/
+├── examples/               # offline plan scope + passive fixture
+├── docs/                   # scope, safety, findings, architecture
+└── .github/workflows/ci.yml
+```
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md). Safety rules are non-negotiable: no exploitation, no auth bypass, no tools/call, no scope bypass, no unbounded requests, tests must use local servers or fixtures only. Never include real engagement scopes, target data, credentials or customer names.
+
+## Security
+
+Report vulnerabilities privately per [SECURITY.md](SECURITY.md). Do not include real target lists or scope files in issues.
+
+## License
+
+[Apache License 2.0](LICENSE).

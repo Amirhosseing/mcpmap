@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to MCPMap are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Planned
+
+- Legacy MCP SSE transport handshake and tools/list pagination.
+- Signed inventories/audit logs, structured JSONL export, CT cache, additional A2A registry seeds.
+- Optional Shodan/Censys passive import and multi-engagement workspace.
+
+## [0.1.0] - 2026-12-17
+
+Initial alpha release.
+
+### Added
+
+- Offline Go CLI `mcpmap` with `init-scope`, `plan`, `scan`, `diff`, `detections`, `doctor` and `version`.
+- Authorization scope format (`mcpmap.scope/v1`) with hard gate on accepted written authorization, expiry, contacts, allowed domains/CIDRs, explicit endpoints, seeds, active-probing flag, request limits and passive settings.
+- Passive-first discovery:
+  - offline `--passive-fixture` mode (no network);
+  - CertSpotter and crt.sh CT lookups for seeds;
+  - DNS resolution (real resolver or fixture);
+  - candidate generation for `/mcp`, OAuth protected-resource/authorization-server metadata and A2A agent cards.
+- Double opt-in active mode (`active_probing: true` + `--active`, disabled by `--plan-only`) with:
+  - global RPS pacing, per-host and total request budgets;
+  - JSONL audit log for requests, errors and skipped limits;
+  - scope checks on every URL and redirect; blocked link-local/metadata IPs; private IPs only with explicit CIDR + `allow_private_addresses`;
+  - no proxy environment usage; no credentials/cookies.
+- Safe read-only probes:
+  - MCP JSON-RPC `initialize` + `tools/list` (no `tools/call` exists in the codebase);
+  - authentication challenge/scheme detection;
+  - A2A agent-card parser (skills, security schemes/requirements, capabilities);
+  - OAuth metadata parser (issuer, authorization servers, scopes, registration endpoint, bearer methods);
+  - TLS leaf certificate observation (version, cipher, subject/issuer, SANs, expiry, self-signed, hostname validity, SHA-256);
+  - selected HTTP headers / server fingerprint.
+- Inventory format (`mcpmap.inventory/v1`) with deterministic IDs/order, strict load/save, and baseline diff (added/removed/changed assets, tools, skills, auth state, TLS cert, versions).
+- Eight ASM risk rules (`ASM-001` … `ASM-008`) covering unauthenticated MCP tool enumeration, high-impact tool names, plaintext HTTP, unauthenticated A2A skills, TLS issues, OAuth dynamic registration, new MCP/A2A assets and tool/skill/auth changes since baseline.
+- Reports in text, JSON, Markdown and self-contained HTML with authorization context, mode, request/skip counts, findings, assets, hosts, diff and audit log reference.
+- `mcpmap doctor` self-test using local dummy MCP/A2A/OAuth/TLS servers and a synthetic baseline; verifies 8/8 rule coverage without public network access.
+- Unit/CLI tests for scope guards, discovery fixtures, probes/limits/redirect blocking, inventory/diff, risk rules and CLI flows.
+- Docs: README, SAFETY, scope reference, findings reference, CONTRIBUTING, SECURITY and examples.
+
+### Known limitations
+
+- No CIDR range sweeping, port scanning, DNS brute-force or subdomain wordlists.
+- No legacy MCP SSE transport handshake; tools/list pagination not followed.
+- CT APIs are third-party and may rate-limit; fixture mode is deterministic/offline.
+- Heuristic findings; unauthenticated tools/list does not imply tools are callable.
+
+[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.1.0
