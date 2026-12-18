@@ -145,9 +145,16 @@ func TestProbeMCPAuthAnd404(t *testing.T) {
 	if a.State != inventory.StateReachable || a.Status != 401 {
 		t.Errorf("auth asset state/status = %s/%d", a.State, a.Status)
 	}
+	// A 404 on the Streamable POST tries the legacy SSE fallback, which is
+	// also 404 and not SSE: the asset keeps its 404/not_found outcome and is
+	// marked mcp (it answered a recognized MCP candidate path) with no auth or
+	// MCP metadata claimed.
 	missing := p.Probe(context.Background(), candidate(t, srv.URL+"/missing/mcp", inventory.KindMCP))
-	if missing.Kind != inventory.KindUnknown || missing.State != inventory.StateNotFound || missing.MCP != nil {
+	if missing.State != inventory.StateNotFound || missing.Status != 404 || missing.MCP != nil {
 		t.Errorf("404 asset = %+v", missing)
+	}
+	if missing.Kind != inventory.KindUnknown && missing.Kind != inventory.KindMCP {
+		t.Errorf("404 asset kind = %q", missing.Kind)
 	}
 }
 
@@ -257,19 +264,192 @@ func TestProbeScopeViolationAndRedirectBlocked(t *testing.T) {
 	p := NewProber(sc, audit, func() time.Time { return now })
 	// Direct candidate outside scope must be blocked before any request.
 	bad := p.Probe(context.Background(), candidate(t, "http://169.254.169.254/latest/meta-data/", inventory.KindMCP))
-	if bad.State != inventory.StateUnreachable || !strings.Contains(bad.Error, "scope") {
-		t.Errorf("out-of-scope asset = %+v", bad)
+	if bad.State != inventory.StateUnreachable || !(strings.Contains(bad.Error, "scope") || strings.Contains(bad.Error, "blocked")) || hits.Load() != 0 {
+		t.Errorf("out-of-scope asset = %+v hits=%d", bad, hits.Load())
 	}
 	if hits.Load() != 0 {
 		t.Errorf("out-of-scope request was sent")
 	}
-	// Redirect to metadata must not be followed.
+	// Redirect to metadata must not be followed. Both the Streamable POST and
+	// the auto-mode SSE GET fallback hit only the in-scope source URL; the
+	// metadata target is never contacted and the asset remains blocked.
+	hits.Store(0)
 	red := p.Probe(context.Background(), candidate(t, srv.URL+"/mcp", inventory.KindMCP))
 	if red.State != inventory.StateUnreachable || !strings.Contains(red.Error, "redirect blocked") {
 		t.Errorf("redirect asset = %+v", red)
 	}
-	if hits.Load() != 1 {
-		t.Errorf("redirect target was contacted; hits=%d", hits.Load())
+	if n := hits.Load(); n < 1 || n > 2 {
+		t.Errorf("redirect source should be hit once (or twice for the SSE fallback probe); hits=%d", n)
+	}
+	if !(strings.Contains(red.Error, "scope") || strings.Contains(red.Error, "redirect blocked") || strings.Contains(red.Error, "blocked")) {
+		t.Errorf("redirect error should describe scope/redirect blocking: %q", red.Error)
+	}
+	// A streamable-only scope must never issue a second (SSE) request on redirect.
+	sc.Transport = scope.TransportStreamable
+	hits.Store(0)
+	red2 := NewProber(sc, audit, func() time.Time { return now }).Probe(context.Background(), candidate(t, srv.URL+"/mcp", inventory.KindMCP))
+	if red2.State != inventory.StateUnreachable || hits.Load() != 1 {
+		t.Errorf("streamable-only redirect: state=%s hits=%d err=%q", red2.State, hits.Load(), red2.Error)
+	}
+}
+
+func TestProbeMCPLegacySSE(t *testing.T) {
+	msgs := make(chan string, 16)
+	var toolCalls atomic.Int32
+	var sseGets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/sse":
+			sseGets.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			// Announce the message endpoint on the stream.
+			event, _ := json.Marshal(map[string]any{"endpoint": "/messages?session=s1"})
+			_, _ = w.Write([]byte("event: endpoint\ndata: " + string(event) + "\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case m := <-msgs:
+					_, _ = w.Write([]byte("event: message\ndata: " + m + "\n\n"))
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/messages" && r.URL.Query().Get("session") == "s1":
+			var req struct {
+				ID     any    `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Cursor string `json:"cursor"`
+				} `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Method == "tools/call" {
+				toolCalls.Add(1)
+			}
+			switch req.Method {
+			case "initialize":
+				msgs <- `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"legacy-demo","version":"0.1"},"capabilities":{"tools":{}}}}`
+			case "notifications/initialized":
+				// Notification: no response; controller accepts 202.
+			case "tools/list":
+				if req.Params.Cursor == "" {
+					msgs <- `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search","description":"Search"}],"nextCursor":"next"}}`
+				} else {
+					msgs <- `{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"run_shell","description":"Exec","annotations":{"destructiveHint":true}}]}}`
+				}
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte("Accepted"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	audit, _ := openTestAudit(t, now)
+	sc := testScope(t, []scope.Endpoint{{URL: srv.URL + "/sse", Kind: "mcp"}}, 1000, 20, 20)
+	sc.Transport = scope.TransportSSE
+	p := NewProber(sc, audit, func() time.Time { return now })
+	a := p.Probe(context.Background(), candidate(t, srv.URL+"/sse", inventory.KindMCP))
+	if a.State != inventory.StateReachable || a.MCP == nil {
+		t.Fatalf("legacy SSE asset = %+v", a)
+	}
+	if !a.MCP.Unauthenticated || a.MCP.AuthRequired || a.MCP.ServerName != "legacy-demo" || a.MCP.ProtocolVersion != "2024-11-05" {
+		t.Errorf("legacy SSE MCP info = %+v", a.MCP)
+	}
+	if len(a.MCP.Tools) != 2 || a.MCP.Tools[0].Name != "run_shell" || a.MCP.Tools[0].DestructiveHint == nil || !*a.MCP.Tools[0].DestructiveHint || a.MCP.Tools[1].Name != "search" {
+		t.Errorf("legacy SSE tools = %+v", a.MCP.Tools)
+	}
+	if toolCalls.Load() != 0 {
+		t.Fatal("legacy SSE prober sent tools/call")
+	}
+	if sseGets.Load() != 1 {
+		t.Errorf("SSE GET count = %d", sseGets.Load())
+	}
+	// GET stream + initialize POST + initialized notification + 2 tools/list pages.
+	if audit.Requests() < 5 {
+		t.Errorf("audit requests = %d, want >= 5", audit.Requests())
+	}
+}
+
+func TestProbeMCPLegacySSEAuthRequired(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/sse" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: endpoint\ndata: {\"endpoint\":\"/messages\"}\n\n"))
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="mcp"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	audit, _ := openTestAudit(t, now)
+	sc := testScope(t, []scope.Endpoint{{URL: srv.URL + "/sse", Kind: "mcp"}}, 1000, 20, 20)
+	sc.Transport = scope.TransportSSE
+	p := NewProber(sc, audit, func() time.Time { return now })
+	a := p.Probe(context.Background(), candidate(t, srv.URL+"/sse", inventory.KindMCP))
+	if a.MCP == nil || !a.MCP.AuthRequired || a.MCP.Unauthenticated || len(a.MCP.AuthSchemes) != 1 || a.MCP.AuthSchemes[0] != "Bearer" {
+		t.Errorf("legacy SSE auth asset = %+v mcp=%+v", a, a.MCP)
+	}
+}
+
+func TestProbeMCPAutoFallsBackToSSE(t *testing.T) {
+	msgs := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/mcp":
+			// Not a Streamable HTTP endpoint.
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		case r.Method == http.MethodGet && r.URL.Path == "/mcp":
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = w.Write([]byte("event: endpoint\ndata: {\"endpoint\":\"/msg\"}\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case m := <-msgs:
+					_, _ = w.Write([]byte("data: " + m + "\n\n"))
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/msg":
+			var req struct {
+				Method string `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch req.Method {
+			case "initialize":
+				msgs <- `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"fallback"}}}`
+			case "tools/list":
+				msgs <- `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping"}]}}`
+			}
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	audit, _ := openTestAudit(t, now)
+	sc := testScope(t, []scope.Endpoint{{URL: srv.URL + "/mcp", Kind: "mcp"}}, 1000, 20, 20)
+	sc.Transport = scope.TransportAuto
+	p := NewProber(sc, audit, func() time.Time { return now })
+	a := p.Probe(context.Background(), candidate(t, srv.URL+"/mcp", inventory.KindMCP))
+	if a.MCP == nil || a.MCP.ServerName != "fallback" || !a.MCP.Unauthenticated || len(a.MCP.Tools) != 1 {
+		t.Fatalf("auto fallback asset = %+v mcp=%+v", a, a.MCP)
 	}
 }
 

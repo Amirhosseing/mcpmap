@@ -252,7 +252,7 @@ Full definitions, false positives and limits are in [docs/findings.md](docs/find
 **Known limits (alpha):**
 
 - No IP-range sweeping, port scanning, DNS brute-force, subdomain wordlists or virtual-host fuzzing.
-- No legacy MCP SSE transport handshake (GET `/sse` + message endpoint); only Streamable HTTP JSON-RPC (JSON or SSE-framed JSON-RPC responses) on explicit `/mcp` endpoints.
+- MCP transports: Streamable HTTP JSON-RPC on explicit endpoints, plus **legacy HTTP+SSE** (GET event stream → `endpoint` event → POST `initialize` / `notifications/initialized` / `tools/list`, bounded pages and tools). Scope `transport: auto` (default) tries Streamable first and falls back to SSE only on a 404/405/406 for the POST (in-scope, same host, budgeted and audited); `transport: streamable` disables fallback; `transport: sse` uses legacy SSE directly. Announced message endpoints must stay in scope and on the same origin. No `tools/call`, no stdout JSON-RPC on GET, no re-subscription.
 - `tools/list` follows `nextCursor` for at most 5 pages, up to 200 tools total; repeated cursors stop pagination. Each page is a normal budgeted, rate-limited, audited request, so low request budgets may truncate pagination.
 - CT sources depend on third-party APIs (`certspotter`, `crt.sh`) and can be rate-limited; the `--passive-fixture` mode is deterministic and offline.
 - A2A probing covers the two common well-known agent-card paths, not arbitrary registries.
@@ -263,8 +263,8 @@ Full definitions, false positives and limits are in [docs/findings.md](docs/find
 
 **Roadmap:**
 
-- v0.3: Legacy MCP SSE transport support, CT cache, structured JSONL export, additional A2A registry seeds.
-- v0.4: Hash-chained audit logs with per-entry integrity, automatic signature enforcement options, scheduled baseline diffs, Slack/webhook alerts, richer TLS chain analysis.
+- v0.4: CT cache, structured JSONL export, additional A2A registry seeds, hash-chained audit logs.
+- v0.5: Automatic signature enforcement options, scheduled baseline diffs, Slack/webhook alerts, richer TLS chain analysis.
 - Later: optional Shodan/Censys passive import, OAuth flow metadata correlation, enterprise multi-engagement workspace.
 
 See [CHANGELOG.md](CHANGELOG.md).

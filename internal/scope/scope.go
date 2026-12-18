@@ -18,6 +18,13 @@ import (
 
 const Schema = "mcpmap.scope/v1"
 
+// MCP transport modes.
+const (
+	TransportAuto       = "auto"
+	TransportStreamable = "streamable"
+	TransportSSE        = "sse"
+)
+
 // Scope is the engagement authorization file.
 type Scope struct {
 	Schema                string        `yaml:"schema" json:"schema"`
@@ -29,6 +36,7 @@ type Scope struct {
 	Endpoints             []Endpoint    `yaml:"endpoints" json:"endpoints"`
 	Seeds                 []string      `yaml:"seeds" json:"seeds"`
 	ActiveProbing         bool          `yaml:"active_probing" json:"active_probing"`
+	Transport             string        `yaml:"transport,omitempty" json:"transport,omitempty"`
 	Limits                Limits        `yaml:"limits" json:"limits"`
 	Passive               Passive       `yaml:"passive" json:"passive"`
 
@@ -132,6 +140,14 @@ func (s *Scope) Validate(now time.Time) error {
 	if s.Limits.RequestsPerSecond <= 0 || s.Limits.MaxRequestsPerHost <= 0 || s.Limits.MaxTotalRequests <= 0 || s.Limits.TimeoutSeconds <= 0 || s.Limits.MaxResponseBytes <= 0 {
 		return fmt.Errorf("limits must all be positive (requests_per_second, max_requests_per_host, max_total_requests, timeout_seconds, max_response_bytes)")
 	}
+	t := strings.ToLower(strings.TrimSpace(s.Transport))
+	if t == "" {
+		t = TransportAuto
+	}
+	if t != TransportAuto && t != TransportStreamable && t != TransportSSE {
+		return fmt.Errorf("transport must be auto, streamable or sse")
+	}
+	s.Transport = t
 	if s.Passive.CTSource == "" {
 		s.Passive.CTSource = "certspotter"
 	}

@@ -125,6 +125,27 @@ func TestValidUntilDateInclusive(t *testing.T) {
 	}
 }
 
+func TestTransportValidation(t *testing.T) {
+	sc := DefaultScope()
+	sc.Engagement = "T"
+	sc.Authorization = Authorization{Accepted: true, AuthorizedBy: "Lead", ValidUntil: "2099-01-01", Contacts: []string{"s@example.test"}}
+	sc.AllowedDomains = []string{"example.test"}
+	sc.Transport = ""
+	if err := sc.Validate(time.Now()); err != nil || sc.Transport != TransportAuto {
+		t.Errorf("default transport: %q err=%v", sc.Transport, err)
+	}
+	for _, ok := range []string{"auto", "streamable", "sse", "SSE"} {
+		sc.Transport = ok
+		if err := sc.Validate(time.Now()); err != nil {
+			t.Errorf("transport %q should be valid: %v", ok, err)
+		}
+	}
+	sc.Transport = "websocket"
+	if err := sc.Validate(time.Now()); err == nil {
+		t.Error("unknown transport should fail validation")
+	}
+}
+
 func TestAlwaysBlockedAndLoopbackHelpers(t *testing.T) {
 	if AlwaysBlockedIP(netParse("169.254.169.254")) != true || AlwaysBlockedIP(netParse("203.0.113.10")) {
 		t.Error("AlwaysBlockedIP logic wrong")

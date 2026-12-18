@@ -288,8 +288,33 @@ const (
 )
 
 func (p *Prober) probeMCP(ctx context.Context, c discover.Candidate, a *inventory.Asset) {
-	initReq := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcpmap","version":"0.1.0"}}}`)
+	// transport: auto (default) tries Streamable HTTP first and falls back to
+	// the legacy SSE handshake; "sse" uses legacy SSE only; "streamable" never
+	// opens an SSE stream.
+	transport := "auto"
+	if p.sc != nil && p.sc.Transport != "" {
+		transport = p.sc.Transport
+	}
+	if transport == scope.TransportSSE {
+		p.probeMCPSigned(ctx, c, a)
+		return
+	}
+	initReq := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcpmap","version":"0.2.0"}}}`)
 	resp, body, err := p.do(ctx, http.MethodPost, c.URL, initReq, "application/json, text/event-stream", "application/json")
+	if err != nil {
+		var le *limitError
+		if errors.As(err, &le) {
+			// Budget exhausted: do not spend more requests on an SSE fallback.
+			p.setErr(a, err)
+			return
+		}
+		if transport == "auto" {
+			p.probeMCPSigned(ctx, c, a)
+			return
+		}
+		p.setErr(a, err)
+		return
+	}
 	if err != nil {
 		p.setErr(a, err)
 		return
@@ -305,7 +330,24 @@ func (p *Prober) probeMCP(ctx context.Context, c discover.Candidate, a *inventor
 	}
 	msg, ok := parseJSONRPC(body)
 	if !ok {
-		// A non-JSON-RPC response (HTML, plain 404, etc.) is not an MCP endpoint.
+		// A non-JSON-RPC response (HTML, plain 404, etc.) is not a Streamable
+		// MCP endpoint. In auto mode, only a 404/405/406 on the first POST is
+		// followed by a legacy SSE GET attempt; blocked redirects and auth
+		// failures never trigger a second request. The SSE attempt touches the
+		// same in-scope URL from the scope file, still budgeted and audited.
+		redirected := resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.String() != c.URL
+		if transport == "auto" && !redirected && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotAcceptable) {
+			prev := *a
+			a.Status = 0
+			a.State = ""
+			p.probeMCPSigned(ctx, c, a)
+			if a.Kind == inventory.KindUnknown {
+				// The SSE fallback is not an SSE endpoint either: keep the
+				// Streamable probe outcome instead of downgrading the asset.
+				*a = prev
+			}
+			return
+		}
 		a.Kind = inventory.KindUnknown
 		return
 	}

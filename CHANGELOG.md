@@ -6,9 +6,17 @@ All notable changes to MCPMap are documented here. The format follows [Keep a Ch
 
 ### Planned
 
-- Legacy MCP SSE transport handshake.
 - Hash-chained audit logs and optional automatic signature enforcement in scan/diff; structured JSONL export, CT cache, additional A2A registry seeds.
 - Optional Shodan/Censys passive import and multi-engagement workspace.
+
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- Legacy MCP **HTTP+SSE transport handshake** (`internal/probe/mcp_sse.go`): GET `text/event-stream`, read the `endpoint` event, POST JSON-RPC `initialize`, `notifications/initialized` and paginated `tools/list` to the announced message endpoint, and read JSON-RPC responses from the event stream (or direct JSON responses). Still read-only: no `tools/call`.
+- Scope option `transport: auto|streamable|sse` (default `auto`): `auto` tries Streamable HTTP first and falls back to SSE only when the initial POST returns 404/405/406 without a blocked redirect; `streamable` never opens an SSE stream; `sse` runs the legacy handshake directly. Invalid values fail scope validation.
+- Safety for the SSE path: the announced endpoint must pass `URLAllowed`, stay `http(s)` with no userinfo and on the same origin as the scan URL; every GET/POST goes through the limiter, per-host/total budgets and JSONL audit; stream reads are bounded by event size, handshake timeout (`TimeoutSeconds`) and explicit cancellation; SSE probing uses a cloned transport with `ResponseHeaderTimeout` instead of the client-wide timeout that would abort long-lived streams.
+- Tests for SSE handshake + tool pagination + audit counts, SSE auth-required handling, auto-mode fallback, transport validation, and redirect/scope blocking on both transports.
 
 ## [0.3.0] - 2026-12-17
 
@@ -62,12 +70,12 @@ Initial alpha release.
 ### Known limitations
 
 - No CIDR range sweeping, port scanning, DNS brute-force or subdomain wordlists.
-- No legacy MCP SSE transport handshake.
 - Signatures are detached optional files (`keygen`/`sign`/`verify`); scan/diff do not automatically enforce them, and audit logs are not hash-chained.
 - CT APIs are third-party and may rate-limit; fixture mode is deterministic/offline.
 - Heuristic findings; unauthenticated tools/list does not imply tools are callable.
 
-[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.1.0

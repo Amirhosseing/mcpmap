@@ -27,6 +27,7 @@ endpoints:
     kind: "a2a"
 seeds: ["example.com"]
 active_probing: false
+transport: auto                      # auto | streamable | sse (MCP transport; default auto)
 limits:
   requests_per_second: 2
   max_requests_per_host: 6
@@ -62,6 +63,7 @@ passive:
 | `endpoints[].kind` | `mcp`, `a2a`, `oauth_metadata`, or omitted/auto (inferred from `/mcp`, `/sse`, `agent-card`, `oauth` path hints). |
 | `seeds` | Domains used as CT/DNS starting points. Each seed must be inside `allowed_domains`. If omitted, `allowed_domains` are used as seeds. |
 | `active_probing` | Must be `true` **and** `--active` passed for probes to run. `false` keeps the scan passive/planning even with `--active`. |
+| `transport` | Optional MCP transport mode: `auto` (default: Streamable HTTP first, legacy SSE fallback only on a 404/405/406 for the initial POST), `streamable` (Streamable HTTP only), `sse` (legacy HTTP+SSE handshake directly). Any other value fails validation. |
 
 ## Limits
 
