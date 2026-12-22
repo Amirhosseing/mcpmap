@@ -201,3 +201,43 @@ func VerifyFile(path, pubPath, sigPath string) (Signature, error) {
 	}
 	return sig, nil
 }
+
+// CheckKeyPair returns an error when the private and public key files do not
+// belong to the same Ed25519 key pair.
+func CheckKeyPair(privPath, pubPath string) error {
+	priv, err := LoadPrivateKey(privPath)
+	if err != nil {
+		return err
+	}
+	pub, err := LoadPublicKey(pubPath)
+	if err != nil {
+		return err
+	}
+	if KeyID(priv.Public().(ed25519.PublicKey)) != KeyID(pub) {
+		return fmt.Errorf("signing key %s does not match public key %s", privPath, pubPath)
+	}
+	return nil
+}
+
+// VerifyAndLoad verifies the detached signature for an inventory file and then
+// loads it. Both signature verification and schema validation must succeed.
+func VerifyAndLoad(path, pubPath, sigPath string) (Inventory, Signature, error) {
+	sig, err := VerifyFile(path, pubPath, sigPath)
+	if err != nil {
+		return Inventory{}, Signature{}, fmt.Errorf("signature verification failed for %s: %w", path, err)
+	}
+	inv, err := Load(path)
+	if err != nil {
+		return Inventory{}, Signature{}, err
+	}
+	return inv, sig, nil
+}
+
+// SaveAndSign writes an inventory deterministically and then writes its
+// detached Ed25519 signature (default <path>.sig).
+func SaveAndSign(inv Inventory, path, privPath, sigPath string, now time.Time) (Signature, error) {
+	if err := Save(inv, path); err != nil {
+		return Signature{}, err
+	}
+	return SignFile(path, privPath, sigPath, now)
+}

@@ -12,6 +12,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/Amirhosseing/mcpmap/internal/inventory"
+	"github.com/Amirhosseing/mcpmap/internal/probe"
 )
 
 func runCLI(t *testing.T, args ...string) (int, string, string) {
@@ -75,7 +79,7 @@ func TestInitScopeDetectionsDoctor(t *testing.T) {
 		t.Errorf("doctor code=%d stderr=%s\n%s", code, errOut, out)
 	}
 	code, out, _ = runCLI(t, "version")
-	if code != 0 || !strings.Contains(out, "mcpmap 0.4.0") {
+	if code != 0 || !strings.Contains(out, "mcpmap 0.5.0") {
 		t.Errorf("version = %q", out)
 	}
 	code, out, _ = runCLI(t, "help")
@@ -383,7 +387,7 @@ func TestActiveScanBaselineDiffAndSafety(t *testing.T) {
 	}
 	// Scope active_probing=false ignores --active.
 	passiveScope := activeScopeFile(t, srv.URL+"/mcp", false)
-	code, out, _ = runCLI(t, "scan", "--scope", passiveScope, "--active", "--out", "json", "--fail-on", "none", "--validate-only-not-a-flag")
+	code, _, _ = runCLI(t, "scan", "--scope", passiveScope, "--active", "--out", "json", "--fail-on", "none", "--validate-only-not-a-flag")
 	if code == 0 {
 		// unknown flag makes parseCommand fail? flag.Parse sees "--validate-only-not-a-flag" -> exit 1; keep this block strict.
 		t.Errorf("expected unknown flag to fail")
@@ -437,5 +441,431 @@ func TestAuthorizationAndUsageErrors(t *testing.T) {
 	if code, _, _ := runCLI(t, "plan", "--scope", bad, "--now", "not-a-time"); code != exitError {
 		// invalid scope error may win first; either way exit 1
 		t.Log("invalid now/scope returned exit 1")
+	}
+}
+
+// ---------- v0.5.0 tests: hash-chained audit verification ----------
+
+func TestAuditVerifyCLI(t *testing.T) {
+	dir := t.TempDir()
+	auditPath := filepath.Join(dir, "audit.jsonl")
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	a, err := probe.OpenAudit(auditPath, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Log(probe.AuditEntry{Action: "scan_start", Note: "engagement=TEST"})
+	a.Log(probe.AuditEntry{Action: "http_request", Method: "POST", URL: "http://127.0.0.1/mcp", Host: "127.0.0.1", Status: 200, Bytes: 12, DurationMS: 3})
+	a.Log(probe.AuditEntry{Action: "scan_complete", Note: "assets=1 requests=1 skipped=0"})
+	head := a.ChainHead()
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, "audit", "verify", auditPath)
+	if code != 0 || !strings.Contains(out, "OK: audit log") || !strings.Contains(out, "3 entries") || !strings.Contains(out, head) {
+		t.Fatalf("audit verify code=%d out=%s stderr=%s", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, "verify-audit", auditPath, "--json")
+	if code != 0 {
+		t.Fatalf("verify-audit --json code=%d stderr=%s", code, errOut)
+	}
+	var res probe.AuditVerifyResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil || !res.OK || res.Entries != 3 || res.Head != head || res.Schema != "mcpmap.audit_verify/v1" {
+		t.Fatalf("audit verify json = %+v err=%v out=%s", res, err, out)
+	}
+	code, out, _ = runCLI(t, "audit", "verify", auditPath, "--expect-head", head, "--expect-count", "3")
+	if code != 0 || !strings.Contains(out, "OK: audit log") {
+		t.Errorf("audit verify with matching expectations code=%d out=%s", code, out)
+	}
+
+	// Tamper with entry 2.
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("lines = %d", len(lines))
+	}
+	tampered := strings.Replace(lines[1], "http://127.0.0.1/mcp", "http://127.0.0.1/evil", 1)
+	tamperedPath := filepath.Join(dir, "tampered.jsonl")
+	if err := os.WriteFile(tamperedPath, []byte(lines[0]+"\n"+tampered+"\n"+lines[2]+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ = runCLI(t, "audit", "verify", tamperedPath)
+	if code != exitError || !strings.Contains(out, "FAIL:") || !strings.Contains(out, "line 2") || !strings.Contains(out, "hash_mismatch") {
+		t.Errorf("tampered audit verify code=%d out=%s", code, out)
+	}
+	code, out, _ = runCLI(t, "audit", "verify", tamperedPath, "--json")
+	var bad probe.AuditVerifyResult
+	if code != exitError || json.Unmarshal([]byte(out), &bad) != nil || bad.OK || bad.FirstBroken == nil || bad.FirstBroken.Line != 2 || bad.FirstBroken.Reason != "hash_mismatch" {
+		t.Errorf("tampered audit json code=%d out=%s", code, out)
+	}
+
+	// Tail truncation requires a pinned head or count.
+	truncatedPath := filepath.Join(dir, "truncated.jsonl")
+	if err := os.WriteFile(truncatedPath, []byte(lines[0]+"\n"+lines[1]+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ = runCLI(t, "audit", "verify", truncatedPath); code != 0 {
+		t.Errorf("truncated without expectation code=%d out=%s", code, out)
+	}
+	code, out, _ = runCLI(t, "audit", "verify", truncatedPath, "--expect-head", head)
+	if code != exitError || !strings.Contains(out, "head_mismatch") {
+		t.Errorf("truncated expected-head code=%d out=%s", code, out)
+	}
+	code, out, _ = runCLI(t, "audit", "verify", truncatedPath, "--expect-count", "3")
+	if code != exitError || !strings.Contains(out, "count_mismatch") {
+		t.Errorf("truncated expected-count code=%d out=%s", code, out)
+	}
+
+	// Usage and input errors.
+	for _, args := range [][]string{
+		{"audit"},
+		{"audit", "bogus"},
+		{"audit", "verify"},
+		{"audit", "verify", filepath.Join(dir, "missing.jsonl")},
+		{"audit", "verify", auditPath, "--expect-count", "-5"},
+		{"audit", "verify", auditPath, "--expect-head", "not-a-hash"},
+	} {
+		if code, _, _ := runCLI(t, args...); code != exitError {
+			t.Errorf("runCLI(%v) code=%d, want %d", args, code, exitError)
+		}
+	}
+	if code, out, _ := runCLI(t, "audit", "help"); code != 0 || !strings.Contains(out, "audit verify") {
+		t.Errorf("audit help code=%d out=%s", code, out)
+	}
+}
+
+// ---------- v0.5.0 tests: deterministic JSONL diff ----------
+
+func testAsset(rawurl, kind, state string) inventory.Asset {
+	return inventory.Asset{
+		ID: inventory.AssetID(rawurl), URL: rawurl, Host: "mcp.example.test", Scheme: "https", Port: 443,
+		Path: "/mcp", Kind: kind, State: state, Status: 200,
+	}
+}
+
+func writeInventoryFile(t *testing.T, path, generatedAt string, assets ...inventory.Asset) {
+	t.Helper()
+	inv := inventory.Inventory{Schema: inventory.Schema, GeneratedAt: generatedAt, Engagement: "TEST-2026", Assets: assets}
+	if err := inventory.Save(inv, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDiffJSONLDeterministic(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "old.json")
+	newPath := filepath.Join(dir, "new.json")
+	a := testAsset("https://mcp.example.test/a", inventory.KindMCP, inventory.StateReachable)
+	a.MCP = &inventory.MCPInfo{ServerName: "a", Tools: []inventory.Tool{{Name: "search"}}}
+	b := testAsset("https://mcp.example.test/b", inventory.KindA2A, inventory.StateReachable)
+	c := testAsset("https://mcp.example.test/c", inventory.KindMCP, inventory.StateReachable)
+	writeInventoryFile(t, oldPath, "2026-12-20T00:00:00Z", b, a)
+	changedA := testAsset("https://mcp.example.test/a", inventory.KindMCP, inventory.StateReachable)
+	changedA.MCP = &inventory.MCPInfo{ServerName: "a", Tools: []inventory.Tool{{Name: "search"}, {Name: "run_shell"}}}
+	writeInventoryFile(t, newPath, "2026-12-21T00:00:00Z", changedA, c)
+
+	code, out, errOut := runCLI(t, "diff", oldPath, newPath, "--out", "jsonl")
+	if code != 0 {
+		t.Fatalf("diff jsonl code=%d stderr=%s", code, errOut)
+	}
+	code2, out2, _ := runCLI(t, "diff", oldPath, newPath, "--out", "jsonl")
+	if code2 != 0 || out != out2 {
+		t.Fatalf("diff jsonl is not deterministic:\n%s\n---\n%s", out, out2)
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("jsonl lines = %d: %s", len(lines), out)
+	}
+	var summary struct {
+		Schema  string `json:"schema"`
+		Type    string `json:"type"`
+		Added   int    `json:"added"`
+		Removed int    `json:"removed"`
+		Changed int    `json:"changed"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &summary); err != nil || summary.Schema != "mcpmap.diff_event/v1" || summary.Type != "summary" || summary.Added != 1 || summary.Removed != 1 || summary.Changed != 1 {
+		t.Fatalf("summary line = %s err=%v", lines[0], err)
+	}
+	wantTypes := []string{"added", "removed", "changed"}
+	for i, want := range wantTypes {
+		var ev struct {
+			Schema string `json:"schema"`
+			Type   string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(lines[i+1]), &ev); err != nil || ev.Schema != "mcpmap.diff_event/v1" || ev.Type != want {
+			t.Errorf("line %d = %s err=%v, want type %s", i+2, lines[i+1], err, want)
+		}
+	}
+	if !strings.Contains(lines[1], "https://mcp.example.test/c") || !strings.Contains(lines[2], "https://mcp.example.test/b") || !strings.Contains(lines[3], "tools_added: run_shell") {
+		t.Errorf("unexpected jsonl events:\n%s", out)
+	}
+	// Identical inventories produce only a summary line.
+	code, out, _ = runCLI(t, "diff", oldPath, oldPath, "--out", "jsonl")
+	if code != 0 || strings.Count(out, "\n") != 1 || !strings.Contains(out, `"added":0,"removed":0,"changed":0`) {
+		t.Errorf("empty diff jsonl code=%d out=%s", code, out)
+	}
+	if code, _, _ := runCLI(t, "diff", oldPath, newPath, "--out", "bogus"); code != exitError {
+		t.Errorf("invalid diff out exit = %d", code)
+	}
+}
+
+// ---------- v0.5.0 tests: signature enforcement ----------
+
+func makeKeypair(t *testing.T, dir, prefix string) (priv, pub string) {
+	t.Helper()
+	priv = filepath.Join(dir, prefix+"-priv.pem")
+	pub = filepath.Join(dir, prefix+"-pub.pem")
+	if code, _, errOut := runCLI(t, "keygen", "--private", priv, "--public", pub); code != 0 {
+		t.Fatalf("keygen code=%d stderr=%s", code, errOut)
+	}
+	return priv, pub
+}
+
+func TestDiffSignatureEnforcement(t *testing.T) {
+	dir := t.TempDir()
+	priv, pub := makeKeypair(t, dir, "main")
+	otherPriv, otherPub := makeKeypair(t, dir, "other")
+	oldPath := filepath.Join(dir, "old.json")
+	newPath := filepath.Join(dir, "new.json")
+	writeInventoryFile(t, oldPath, "2026-12-20T00:00:00Z", testAsset("https://mcp.example.test/a", inventory.KindMCP, inventory.StateReachable))
+	writeInventoryFile(t, newPath, "2026-12-21T00:00:00Z",
+		testAsset("https://mcp.example.test/a", inventory.KindMCP, inventory.StateReachable),
+		testAsset("https://mcp.example.test/b", inventory.KindMCP, inventory.StateReachable))
+
+	// Unsigned inputs fail closed in strict mode.
+	code, _, errOut := runCLI(t, "diff", oldPath, newPath, "--require-signature", "--public-key", pub)
+	if code != exitError || !strings.Contains(errOut, "signature") {
+		t.Fatalf("unsigned strict diff code=%d stderr=%s", code, errOut)
+	}
+	// --require-signature without a public key is a usage error.
+	if code, _, _ := runCLI(t, "diff", oldPath, newPath, "--require-signature"); code != exitError {
+		t.Error("require-signature without public key should fail")
+	}
+	// --verify-signatures is accepted as an alias.
+	if code, _, _ := runCLI(t, "diff", oldPath, newPath, "--verify-signatures", "--public-key", pub); code != exitError {
+		t.Error("verify-signatures alias should also fail on unsigned inputs")
+	}
+	// Only baseline signed is still insufficient.
+	if code, _, _ := runCLI(t, "sign", oldPath, "--key", priv, "--now", "2026-12-22T00:00:00Z"); code != 0 {
+		t.Fatal("sign baseline failed")
+	}
+	if code, _, errOut = runCLI(t, "diff", oldPath, newPath, "--require-signature", "--public-key", pub); code != exitError || !strings.Contains(errOut, "current") {
+		t.Fatalf("half-signed strict diff code=%d stderr=%s", code, errOut)
+	}
+	// Sign current with the other key: wrong key fails.
+	if code, _, _ := runCLI(t, "sign", newPath, "--key", otherPriv, "--now", "2026-12-22T00:00:00Z"); code != 0 {
+		t.Fatal("sign current failed")
+	}
+	if code, _, errOut = runCLI(t, "diff", oldPath, newPath, "--require-signature", "--public-key", pub); code != exitError || !strings.Contains(errOut, "key id") {
+		t.Fatalf("wrong-key strict diff code=%d stderr=%s", code, errOut)
+	}
+	// Re-sign current with the trusted key: strict diff succeeds (both flags).
+	if code, _, _ := runCLI(t, "sign", newPath, "--key", priv, "--now", "2026-12-22T00:00:00Z"); code != 0 {
+		t.Fatal("re-sign current failed")
+	}
+	for _, strictFlag := range []string{"--require-signature", "--verify-signatures"} {
+		code, out, errOut := runCLI(t, "diff", oldPath, newPath, strictFlag, "--public-key", pub, "--out", "json")
+		if code != 0 {
+			t.Fatalf("signed strict diff %s code=%d stderr=%s", strictFlag, code, errOut)
+		}
+		var d inventory.Diff
+		if err := json.Unmarshal([]byte(out), &d); err != nil || len(d.Added) != 1 || len(d.Removed) != 0 || len(d.Changed) != 0 {
+			t.Errorf("strict diff output unexpected: %+v err=%v", d, err)
+		}
+	}
+	// --public-key alone implies verification for diff inputs.
+	if code, _, errOut = runCLI(t, "diff", oldPath, newPath, "--public-key", pub); code != 0 {
+		t.Errorf("public-key-only diff code=%d stderr=%s", code, errOut)
+	}
+	// Wrong public key fails.
+	if code, _, _ = runCLI(t, "diff", oldPath, newPath, "--require-signature", "--public-key", otherPub); code != exitError {
+		t.Error("diff with wrong public key should fail")
+	}
+	// Custom signature path via --baseline-sig.
+	customSig := filepath.Join(dir, "old.custom.sig")
+	if code, _, _ := runCLI(t, "sign", oldPath, "--key", priv, "--output", customSig, "--now", "2026-12-22T00:00:00Z"); code != 0 {
+		t.Fatal("sign custom sig failed")
+	}
+	if code, _, errOut = runCLI(t, "diff", oldPath, newPath, "--require-signature", "--public-key", pub, "--baseline-sig", customSig); code != 0 {
+		t.Errorf("custom baseline sig code=%d stderr=%s", code, errOut)
+	}
+	// Tampering after signing fails closed.
+	tampered := strings.Replace(string(mustRead(t, newPath)), `"https://mcp.example.test/b"`, `"https://mcp.example.test/evil"`, 1)
+	if tampered == string(mustRead(t, newPath)) {
+		t.Fatal("tamper fixture did not change file")
+	}
+	if err := os.WriteFile(newPath, []byte(tampered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut = runCLI(t, "diff", oldPath, newPath, "--require-signature", "--public-key", pub); code != exitError || !strings.Contains(errOut, "does not match signed digest") {
+		t.Fatalf("tampered signed diff code=%d stderr=%s", code, errOut)
+	}
+	// Invalid public key path fails.
+	if code, _, _ := runCLI(t, "diff", oldPath, newPath, "--require-signature", "--public-key", filepath.Join(dir, "missing.pem")); code != exitError {
+		t.Error("missing public key should fail")
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestScanSignatureEnforcement(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path != "/mcp" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+				"protocolVersion": "2025-06-18", "serverInfo": map[string]any{"name": "sig-mcp", "version": "1.0.0"}, "capabilities": map[string]any{"tools": map[string]any{}},
+			}})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []any{
+				map[string]any{"name": "search_docs", "description": "Search", "annotations": map[string]any{"readOnlyHint": true}},
+			}}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "not found"}})
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	scopePath := activeScopeFile(t, srv.URL+"/mcp", true)
+	priv, pub := makeKeypair(t, dir, "main")
+	otherPriv, otherPub := makeKeypair(t, dir, "other")
+	invPath := filepath.Join(dir, "inventory.json")
+	auditPath := filepath.Join(dir, "audit.jsonl")
+
+	// Strict mode requires a public key and, when saving, a signing key.
+	if code, _, errOut := runCLI(t, "scan", "--scope", scopePath, "--require-signature"); code != exitError || !strings.Contains(errOut, "--public-key") {
+		t.Errorf("require-signature without public key code=%d stderr=%s", code, errOut)
+	}
+	if code, _, errOut := runCLI(t, "scan", "--scope", scopePath, "--require-signature", "--public-key", pub, "--save-inventory", invPath); code != exitError || !strings.Contains(errOut, "--signing-key") {
+		t.Errorf("require-signature with save but no signing key code=%d stderr=%s", code, errOut)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("flag validation failures sent %d requests", hits.Load())
+	}
+	// Mismatched signing/public keys fail before any target traffic.
+	if code, _, errOut := runCLI(t, "scan", "--scope", scopePath, "--active", "--require-signature", "--public-key", pub, "--signing-key", otherPriv, "--save-inventory", invPath); code != exitError || !strings.Contains(errOut, "does not match public key") {
+		t.Errorf("mismatched keypair code=%d stderr=%s", code, errOut)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("key mismatch sent %d requests", hits.Load())
+	}
+
+	// First signed active scan: no existing baseline, output is signed and verified.
+	code, _, errOut := runCLI(t, "scan", "--scope", scopePath, "--active", "--audit", auditPath,
+		"--save-inventory", invPath, "--require-signature", "--public-key", pub, "--signing-key", priv,
+		"--out", "json", "--fail-on", "none", "--now", "2026-12-22T00:00:00Z")
+	if code != 0 {
+		t.Fatalf("signed scan 1 code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(errOut, "signed inventory") {
+		t.Errorf("scan stderr missing signing confirmation: %s", errOut)
+	}
+	if _, err := os.Stat(invPath + ".sig"); err != nil {
+		t.Fatalf("saved inventory signature missing: %v", err)
+	}
+	if code, verifyOut, verifyErr := runCLI(t, "verify", invPath, "--public-key", pub); code != 0 {
+		t.Fatalf("verify saved inventory code=%d stderr=%s out=%s", code, verifyErr, verifyOut)
+	}
+	hitsAfterFirst := hits.Load()
+	if hitsAfterFirst == 0 {
+		t.Fatal("signed scan 1 sent no requests")
+	}
+
+	// Second signed active scan reuses the same audit log (hash chain continues)
+	// and the same --save-inventory path as baseline (signature verified before probing).
+	code, out, errOut := runCLI(t, "scan", "--scope", scopePath, "--active", "--audit", auditPath,
+		"--save-inventory", invPath, "--require-signature", "--public-key", pub, "--signing-key", priv,
+		"--out", "json", "--fail-on", "none", "--now", "2026-12-22T00:05:00Z")
+	if code != 0 {
+		t.Fatalf("signed scan 2 code=%d stderr=%s", code, errOut)
+	}
+	var rep2 struct {
+		Diff *inventory.Diff `json:"diff"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep2); err != nil || rep2.Diff == nil {
+		t.Errorf("signed scan 2 report missing baseline diff: %v out=%s", err, out)
+	}
+	if hits.Load() <= hitsAfterFirst {
+		t.Errorf("signed scan 2 did not probe")
+	}
+	// Audit log written across two scans must form one valid chain.
+	if code, out, errOut = runCLI(t, "audit", "verify", auditPath); code != 0 || !strings.Contains(out, "OK: audit log") {
+		t.Fatalf("audit verify after signed scans code=%d out=%s stderr=%s", code, out, errOut)
+	}
+	// Re-sign check: the second scan replaced the signature and it still verifies.
+	if code, _, errOut = runCLI(t, "verify", invPath, "--public-key", pub); code != 0 {
+		t.Fatalf("verify saved inventory after scan 2 code=%d stderr=%s", code, errOut)
+	}
+
+	// Wrong public key for the signed baseline fails before any requests.
+	hitsBefore := hits.Load()
+	if code, _, errOut = runCLI(t, "scan", "--scope", scopePath, "--active", "--audit", filepath.Join(dir, "audit-wrong.jsonl"),
+		"--save-inventory", invPath, "--require-signature", "--public-key", otherPub, "--signing-key", otherPriv,
+		"--out", "json", "--fail-on", "none"); code != exitError || !strings.Contains(errOut, "signature") {
+		t.Errorf("wrong baseline key code=%d stderr=%s", code, errOut)
+	}
+	if hits.Load() != hitsBefore {
+		t.Errorf("wrong baseline key sent %d requests", hits.Load()-hitsBefore)
+	}
+
+	// Tampered signed baseline fails before any requests.
+	if err := os.WriteFile(invPath, append(mustRead(t, invPath), ' '), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut = runCLI(t, "scan", "--scope", scopePath, "--active", "--audit", filepath.Join(dir, "audit-tampered.jsonl"),
+		"--save-inventory", invPath, "--require-signature", "--public-key", pub, "--signing-key", priv,
+		"--out", "json", "--fail-on", "none"); code != exitError || !strings.Contains(errOut, "does not match signed digest") {
+		t.Errorf("tampered baseline code=%d stderr=%s", code, errOut)
+	}
+	if hits.Load() != hitsBefore {
+		t.Errorf("tampered baseline sent %d requests", hits.Load()-hitsBefore)
+	}
+
+	// Explicit unsigned baseline with --public-key fails closed as well.
+	unsigned := filepath.Join(dir, "unsigned.json")
+	writeInventoryFile(t, unsigned, "2026-12-20T00:00:00Z", testAsset("https://mcp.example.test/a", inventory.KindMCP, inventory.StateReachable))
+	if code, _, errOut = runCLI(t, "scan", "--scope", scopePath, "--active", "--baseline", unsigned, "--public-key", pub,
+		"--out", "json", "--fail-on", "none"); code != exitError || !strings.Contains(errOut, "signature") {
+		t.Errorf("unsigned explicit baseline code=%d stderr=%s", code, errOut)
+	}
+	if hits.Load() != hitsBefore {
+		t.Errorf("unsigned baseline sent %d requests", hits.Load()-hitsBefore)
+	}
+
+	// --signing-key without --save-inventory is accepted with a warning and no signing.
+	code, out, errOut = runCLI(t, "scan", "--scope", scopePath, "--out", "json", "--fail-on", "none", "--now", "2026-12-22T00:10:00Z", "--signing-key", priv)
+	if code != 0 || !strings.Contains(out, "--signing-key ignored") {
+		t.Errorf("signing-key without save code=%d stderr=%s out=%s", code, errOut, out)
+	}
+	// Passive plan with signed save works too (no target requests).
+	planInv := filepath.Join(dir, "plan-inventory.json")
+	code, _, errOut = runCLI(t, "plan", "--scope", scopePath, "--plan-only", "--save-inventory", planInv,
+		"--signing-key", priv, "--public-key", pub, "--out", "json", "--fail-on", "none", "--now", "2026-12-22T00:15:00Z")
+	if code != 0 {
+		t.Fatalf("plan signed save code=%d stderr=%s", code, errOut)
+	}
+	if code, _, errOut = runCLI(t, "verify", planInv, "--public-key", pub); code != 0 {
+		t.Errorf("verify plan inventory code=%d stderr=%s", code, errOut)
 	}
 }

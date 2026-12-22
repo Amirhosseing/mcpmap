@@ -308,16 +308,6 @@ func sortedKeys(m map[string]bool) []string {
 	return out
 }
 
-func boolPtrStr(p *bool) string {
-	if p == nil {
-		return "unset"
-	}
-	if *p {
-		return "true"
-	}
-	return "false"
-}
-
 func boolWord(b bool) string {
 	if b {
 		return "true"

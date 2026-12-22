@@ -57,6 +57,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdScan(append([]string{"--plan-only"}, rest...), stdout, stderr)
 	case "diff":
 		return cmdDiff(rest, stdout, stderr)
+	case "audit":
+		return cmdAudit(rest, stdout, stderr)
+	case "verify-audit":
+		return cmdVerifyAudit(rest, stdout, stderr)
 	case "keygen":
 		return cmdKeygen(rest, stdout, stderr)
 	case "sign":
@@ -95,6 +99,7 @@ Commands:
   plan         Discover hosts and candidates without sending any probe traffic
   scan         Discover, optionally probe with --active, analyze and report
   diff         Compare two saved inventory files
+  audit verify Verify the hash chain of an audit JSONL log (detects tampering/reordering/truncation)
   keygen       Generate an Ed25519 key pair for signing inventories/audit logs
   sign         Sign a file (inventory JSON or audit JSONL) into a detached <file>.sig
   verify       Verify a detached signature against a file and a pinned public key
@@ -110,6 +115,8 @@ Examples:
   mcpmap scan --scope scope.yaml --active --save-inventory inventory.json \
               --baseline previous-inventory.json --out html --output report.html
   mcpmap diff previous-inventory.json inventory.json
+  mcpmap audit verify audit.jsonl --expect-head <hash>
+  mcpmap diff --require-signature --public-key mcpmap-public.pem old.json new.json
 
 Exit codes:
   0  success
@@ -224,7 +231,12 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	outFmt := fs.String("out", "text", "output format: text, json, markdown, html")
 	failOn := fs.String("fail-on", "high", "exit 2 if findings meet this severity: critical, high, medium, low, none")
 	baselinePath := fs.String("baseline", "", "baseline inventory JSON for diff findings")
+	baselineSig := fs.String("baseline-sig", "", "detached signature path for baseline (default <baseline>.sig)")
 	saveInv := fs.String("save-inventory", "", "write current inventory JSON (if it exists and --baseline is unset, it is used as baseline)")
+	publicKey := fs.String("public-key", "", "Ed25519 public key PEM used to verify baseline/output inventory signatures")
+	requireSig := fs.Bool("require-signature", false, "require valid detached Ed25519 signatures for baseline inputs and --save-inventory outputs (requires --public-key and, when saving, --signing-key)")
+	verifySigs := fs.Bool("verify-signatures", false, "alias for --require-signature")
+	signingKey := fs.String("signing-key", "", "Ed25519 private key PEM used to sign --save-inventory output")
 	nowFlag := fs.String("now", "", "fixed RFC3339 timestamp for generated_at/observed_at (testing/reproducibility)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: mcpmap scan --scope scope.yaml [flags]")
@@ -259,8 +271,35 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 		}
 		now = t.UTC()
 	}
-	activeRequested := sc.ActiveProbing && *active && !*planOnly
 	var warnings []string
+	strictSig := *requireSig || *verifySigs
+	pubKeyPath := strings.TrimSpace(*publicKey)
+	privKeyPath := strings.TrimSpace(*signingKey)
+	if strictSig && pubKeyPath == "" {
+		return fail(stderr, fmt.Errorf("--require-signature requires --public-key"))
+	}
+	if strictSig && strings.TrimSpace(*saveInv) != "" && privKeyPath == "" {
+		return fail(stderr, fmt.Errorf("--require-signature with --save-inventory requires --signing-key to sign the output"))
+	}
+	if pubKeyPath != "" {
+		if _, err := inventory.LoadPublicKey(pubKeyPath); err != nil {
+			return fail(stderr, fmt.Errorf("public key: %w", err))
+		}
+	}
+	if privKeyPath != "" {
+		if _, err := inventory.LoadPrivateKey(privKeyPath); err != nil {
+			return fail(stderr, fmt.Errorf("signing key: %w", err))
+		}
+		if pubKeyPath != "" {
+			if err := inventory.CheckKeyPair(privKeyPath, pubKeyPath); err != nil {
+				return fail(stderr, err)
+			}
+		}
+		if strings.TrimSpace(*saveInv) == "" {
+			warnings = append(warnings, "--signing-key ignored: --save-inventory not set")
+		}
+	}
+	activeRequested := sc.ActiveProbing && *active && !*planOnly
 	if *active && !sc.ActiveProbing {
 		warnings = append(warnings, "--active ignored: scope active_probing is false (passive/plan only)")
 	}
@@ -272,6 +311,31 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 		mode = "plan"
 	} else if activeRequested {
 		mode = "active"
+	}
+
+	var baseline *inventory.Inventory
+	basePath := strings.TrimSpace(*baselinePath)
+	if basePath == "" && strings.TrimSpace(*saveInv) != "" {
+		if _, err := os.Stat(*saveInv); err == nil {
+			basePath = *saveInv
+		}
+	}
+	if basePath != "" {
+		var b inventory.Inventory
+		if strictSig || pubKeyPath != "" {
+			verified, _, verr := inventory.VerifyAndLoad(basePath, pubKeyPath, strings.TrimSpace(*baselineSig))
+			if verr != nil {
+				return fail(stderr, fmt.Errorf("load baseline inventory (signature required): %w", verr))
+			}
+			b = verified
+		} else {
+			loaded, lerr := inventory.Load(basePath)
+			if lerr != nil {
+				return fail(stderr, fmt.Errorf("load baseline inventory: %w", lerr))
+			}
+			b = loaded
+		}
+		baseline = &b
 	}
 
 	ctx := context.Background()
@@ -321,27 +385,24 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	}
 	inv.Normalize()
 
-	var baseline *inventory.Inventory
-	basePath := strings.TrimSpace(*baselinePath)
-	if basePath == "" && strings.TrimSpace(*saveInv) != "" {
-		if _, err := os.Stat(*saveInv); err == nil {
-			basePath = *saveInv
-		}
-	}
-	if basePath != "" {
-		b, err := inventory.Load(basePath)
-		if err != nil {
-			return fail(stderr, fmt.Errorf("load baseline inventory: %w", err))
-		}
-		baseline = &b
-	}
 	var diff *inventory.Diff
 	if baseline != nil {
 		d := inventory.DiffInventories(*baseline, inv)
 		diff = &d
 	}
 	if strings.TrimSpace(*saveInv) != "" {
-		if err := inventory.Save(inv, *saveInv); err != nil {
+		if privKeyPath != "" {
+			sig, err := inventory.SaveAndSign(inv, *saveInv, privKeyPath, "", now)
+			if err != nil {
+				return fail(stderr, fmt.Errorf("save signed inventory: %w", err))
+			}
+			if pubKeyPath != "" {
+				if _, err := inventory.VerifyFile(*saveInv, pubKeyPath, ""); err != nil {
+					return fail(stderr, fmt.Errorf("verify saved inventory signature: %w", err))
+				}
+			}
+			fmt.Fprintf(stderr, "mcpmap: signed inventory %s (key %s, signature %s)\n", *saveInv, sig.KeyID, inventory.SignaturePath(*saveInv))
+		} else if err := inventory.Save(inv, *saveInv); err != nil {
 			return fail(stderr, fmt.Errorf("save inventory: %w", err))
 		}
 	}
@@ -377,9 +438,14 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 
 func cmdDiff(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("diff", stderr)
-	outFmt := fs.String("out", "text", "output format: text, json, markdown")
+	outFmt := fs.String("out", "text", "output format: text, json, markdown, jsonl")
 	output := fs.String("output", "", "write diff to file")
 	fs.StringVar(output, "o", "", "write diff to file (alias)")
+	publicKey := fs.String("public-key", "", "Ed25519 public key PEM; verify detached .sig files for both inputs")
+	requireSig := fs.Bool("require-signature", false, "require valid detached Ed25519 signatures for both inputs (requires --public-key)")
+	verifySigs := fs.Bool("verify-signatures", false, "alias for --require-signature")
+	baselineSig := fs.String("baseline-sig", "", "detached signature path for baseline (default <baseline>.sig)")
+	currentSig := fs.String("current-sig", "", "detached signature path for current (default <current>.sig)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: mcpmap diff [flags] <baseline-inventory.json> <current-inventory.json>")
 		fs.PrintDefaults()
@@ -395,13 +461,38 @@ func cmdDiff(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return exitError
 	}
-	oldInv, err := inventory.Load(positional[0])
-	if err != nil {
-		return fail(stderr, fmt.Errorf("baseline: %w", err))
+	strictSig := *requireSig || *verifySigs
+	pubKeyPath := strings.TrimSpace(*publicKey)
+	if strictSig && pubKeyPath == "" {
+		return fail(stderr, fmt.Errorf("--require-signature requires --public-key"))
 	}
-	newInv, err := inventory.Load(positional[1])
+	verify := strictSig || pubKeyPath != ""
+	if verify {
+		if _, err := inventory.LoadPublicKey(pubKeyPath); err != nil {
+			return fail(stderr, fmt.Errorf("public key: %w", err))
+		}
+	}
+	loadInput := func(label, path, sigPath string) (inventory.Inventory, error) {
+		if verify {
+			inv, _, err := inventory.VerifyAndLoad(path, pubKeyPath, strings.TrimSpace(sigPath))
+			if err != nil {
+				return inventory.Inventory{}, fmt.Errorf("%s: %w", label, err)
+			}
+			return inv, nil
+		}
+		inv, err := inventory.Load(path)
+		if err != nil {
+			return inventory.Inventory{}, fmt.Errorf("%s: %w", label, err)
+		}
+		return inv, nil
+	}
+	oldInv, err := loadInput("baseline", positional[0], *baselineSig)
 	if err != nil {
-		return fail(stderr, fmt.Errorf("current: %w", err))
+		return fail(stderr, err)
+	}
+	newInv, err := loadInput("current", positional[1], *currentSig)
+	if err != nil {
+		return fail(stderr, err)
 	}
 	d := inventory.DiffInventories(oldInv, newInv)
 	var content string
@@ -411,6 +502,8 @@ func cmdDiff(args []string, stdout, stderr io.Writer) int {
 	case "json":
 		b, _ := json.MarshalIndent(d, "", "  ")
 		content = string(b) + "\n"
+	case "jsonl":
+		content = renderDiffJSONL(d)
 	case "markdown", "md":
 		content = renderDiffMarkdown(d)
 	default:
@@ -434,6 +527,58 @@ func renderDiffText(d inventory.Diff) string {
 	}
 	for _, ch := range d.Changed {
 		fmt.Fprintf(&b, "~ %s  kind=%s  %s\n", ch.URL, ch.Kind, strings.Join(ch.Changes, "; "))
+	}
+	return b.String()
+}
+
+type diffSummaryEvent struct {
+	Schema              string `json:"schema"`
+	Type                string `json:"type"`
+	BaselineGeneratedAt string `json:"baseline_generated_at,omitempty"`
+	CurrentGeneratedAt  string `json:"current_generated_at,omitempty"`
+	Added               int    `json:"added"`
+	Removed             int    `json:"removed"`
+	Changed             int    `json:"changed"`
+}
+
+type diffAssetEvent struct {
+	Schema string          `json:"schema"`
+	Type   string          `json:"type"`
+	Asset  inventory.Asset `json:"asset"`
+}
+
+type diffChangeEvent struct {
+	Schema string           `json:"schema"`
+	Type   string           `json:"type"`
+	Change inventory.Change `json:"change"`
+}
+
+// renderDiffJSONL renders a deterministic structured JSONL diff: one summary
+// line followed by added, removed and changed events sorted by URL.
+func renderDiffJSONL(d inventory.Diff) string {
+	const schema = "mcpmap.diff_event/v1"
+	var b strings.Builder
+	write := func(v any) {
+		line, _ := json.Marshal(v)
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	a, r, c := d.Summary()
+	write(diffSummaryEvent{Schema: schema, Type: "summary", BaselineGeneratedAt: d.BaselineGeneratedAt, CurrentGeneratedAt: d.CurrentGeneratedAt, Added: a, Removed: r, Changed: c})
+	added := append([]inventory.Asset(nil), d.Added...)
+	sort.SliceStable(added, func(i, j int) bool { return added[i].URL < added[j].URL })
+	for _, x := range added {
+		write(diffAssetEvent{Schema: schema, Type: "added", Asset: x})
+	}
+	removed := append([]inventory.Asset(nil), d.Removed...)
+	sort.SliceStable(removed, func(i, j int) bool { return removed[i].URL < removed[j].URL })
+	for _, x := range removed {
+		write(diffAssetEvent{Schema: schema, Type: "removed", Asset: x})
+	}
+	changed := append([]inventory.Change(nil), d.Changed...)
+	sort.SliceStable(changed, func(i, j int) bool { return changed[i].URL < changed[j].URL })
+	for _, ch := range changed {
+		write(diffChangeEvent{Schema: schema, Type: "changed", Change: ch})
 	}
 	return b.String()
 }
@@ -463,6 +608,68 @@ func renderDiffMarkdown(d inventory.Diff) string {
 		}
 	}
 	return b.String()
+}
+
+// ---------- audit verify ----------
+
+func cmdAudit(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Usage: mcpmap audit verify [flags] <audit.jsonl>")
+		return exitError
+	}
+	switch strings.ToLower(args[0]) {
+	case "help", "--help", "-h":
+		fmt.Fprintln(stdout, "Usage: mcpmap audit verify [flags] <audit.jsonl>")
+		return exitOK
+	case "verify":
+		return cmdVerifyAudit(args[1:], stdout, stderr)
+	default:
+		return fail(stderr, fmt.Errorf("unknown audit subcommand %q (want verify)", args[0]))
+	}
+}
+
+func cmdVerifyAudit(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("audit verify", stderr)
+	asJSON := fs.Bool("json", false, "emit verification result as JSON")
+	expectHead := fs.String("expect-head", "", "expected hash of the last audit entry (detects tail truncation)")
+	expectCount := fs.Int("expect-count", -1, "expected number of audit entries (detects tail truncation)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: mcpmap audit verify [flags] <audit.jsonl>")
+		fs.PrintDefaults()
+	}
+	positional, code, err := parseCommand(fs, args)
+	if err != nil {
+		if code == exitOK {
+			return exitOK
+		}
+		return fail(stderr, err)
+	}
+	if len(positional) != 1 {
+		fs.Usage()
+		return exitError
+	}
+	if *expectCount < -1 {
+		return fail(stderr, fmt.Errorf("invalid --expect-count %d (want >= 0)", *expectCount))
+	}
+	if eh := strings.TrimSpace(*expectHead); eh != "" && (len(eh) != 64 || strings.Trim(eh, "0123456789abcdefABCDEF") != "") {
+		return fail(stderr, fmt.Errorf("invalid --expect-head %q (want 64 hex characters)", *expectHead))
+	}
+	res, err := probe.VerifyAuditFile(positional[0], *expectHead, *expectCount)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if *asJSON {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(stdout, string(b))
+	} else if res.OK {
+		fmt.Fprintf(stdout, "OK: audit log %s verified (%d entries, head %s)\n", positional[0], res.Entries, res.Head)
+	} else {
+		fmt.Fprintf(stdout, "FAIL: audit log %s: %s\n", positional[0], res.BreakString())
+	}
+	if !res.OK {
+		return exitError
+	}
+	return exitOK
 }
 
 // ---------- init-scope ----------

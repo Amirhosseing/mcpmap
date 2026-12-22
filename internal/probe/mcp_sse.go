@@ -12,6 +12,7 @@ import (
 
 	"github.com/Amirhosseing/mcpmap/internal/discover"
 	"github.com/Amirhosseing/mcpmap/internal/inventory"
+	"github.com/Amirhosseing/mcpmap/internal/version"
 )
 
 // legacy SSE transport constants: the server holds a GET event stream and
@@ -278,7 +279,7 @@ func (p *Prober) probeMCPSigned(ctx context.Context, c discover.Candidate, a *in
 		}
 	}
 
-	initReq := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcpmap","version":"0.2.0"}}}`)
+	initReq := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcpmap","version":"` + version.Version + `"}}}`)
 	msg, ok := sendAndRead(initReq)
 	a.MCP = mcp
 	if !ok {

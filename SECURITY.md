@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 0.1.x | Yes (alpha) |
+| 0.5.x | Yes (alpha) |
+| 0.1.x–0.4.x | No (superseded) |
 | < 0.1 | No |
 
 MCPMap is alpha software. Fixes are applied to the latest release and `main`.
@@ -31,7 +32,7 @@ You can expect acknowledgment within a few days and a coordinated disclosure tim
 - Missing or bypassed rate/budget limits, or active probes without audit entries.
 - Any code path that sends `tools/call` or another state-changing/exploit request.
 - Prober following out-of-scope redirects, using proxy env vars, or leaking credentials/cookies.
-- Audit log injection/tampering, unsafe report output (HTML XSS from target-controlled fields).
+- Audit log injection/tampering, signature enforcement bypass (`--require-signature`/`--public-key` in `scan`/`diff`), or hash-chain verification false positives/negatives (edits, reordering, leading/middle deletion). Unsafe report output (HTML XSS from target-controlled fields).
 - Panics/unbounded resource use from crafted HTTP responses, agent cards, OAuth metadata or fixtures within limits.
 - CI supply-chain issues in this repository's workflows.
 
@@ -40,7 +41,7 @@ You can expect acknowledgment within a few days and a coordinated disclosure tim
 - False positives/negatives due to heuristic rules (open a normal issue for tuning).
 - Exposure findings produced from targets outside an authorized engagement.
 - Vulnerabilities in third-party MCP/A2A servers discovered by using MCPMap (report to the asset owner; do not exploit).
-- Documented limitations (no SSE handshake, no pagination, no CIDR sweeping, no CT fixture for live APIs).
+- Documented limitations (no CIDR sweeping, no scheduled alerts/webhooks, no Shodan/Censys import, no CT cache, no TLS chain trust validation, tail truncation of an unsigned/unpinned audit log is not detectable by the hash chain alone).
 
 ## Safe harbor
 

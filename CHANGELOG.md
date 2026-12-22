@@ -6,8 +6,29 @@ All notable changes to MCPMap are documented here. The format follows [Keep a Ch
 
 ### Planned
 
-- Hash-chained audit logs and optional automatic signature enforcement in scan/diff; structured JSONL export, CT cache, additional A2A registry seeds.
-- Optional Shodan/Censys passive import and multi-engagement workspace.
+- CT cache, additional A2A registry seeds, richer TLS chain analysis.
+- Scheduled baseline diffs, opt-in Slack/webhook alerts, optional Shodan/Censys passive import and multi-engagement workspace.
+
+## [0.5.0] - 2026-12-22
+
+### Added
+
+- **Hash-chained audit logs**: every audit entry now includes `prev_hash` and `hash`. `prev_hash` is the previous entry's hash (fixed 64-zero genesis for entry 1); `hash` is lowercase hex SHA-256 over the canonical compact JSON of the entry without `hash` (sorted keys, includes `prev_hash`). Existing audit fields are unchanged. See [docs/audit-log.md](docs/audit-log.md).
+- **`mcpmap audit verify <audit.jsonl>`** (alias `mcpmap verify-audit`): verifies the chain offline, reports the first broken entry (line, seq, reason such as `hash_mismatch`, `prev_hash_mismatch`, `seq_mismatch`, `genesis_mismatch`, `missing_field`, `malformed_entry`, `head_mismatch`, `count_mismatch`) and supports `--json`, `--expect-head` and `--expect-count` to detect tail truncation. Exit `0` valid, `1` broken/error.
+- Audit appends continue an existing valid chain: `OpenAudit` verifies an existing log, resumes `seq`/`prev_hash`, and refuses to append to tampered or legacy pre-v0.5 unchained logs.
+- **Opt-in strict signature enforcement** using existing Ed25519 `keygen`/`sign`/`verify` primitives:
+  - `mcpmap diff --require-signature` (alias `--verify-signatures`) with `--public-key PUB` verifies detached `.sig` files for both inventories before loading; `--public-key` alone implies verification; `--baseline-sig`/`--current-sig` allow custom signature paths.
+  - `mcpmap scan --require-signature` (alias `--verify-signatures`) with `--public-key PUB` requires a valid detached signature for any baseline (explicit `--baseline` or existing `--save-inventory` used as baseline) and, when `--save-inventory` is set, requires `--signing-key PRIVATE` to sign the saved output and verify it against the public key. Key parsing and key-pair matching are validated before any target traffic; all failures exit `1` closed.
+  - `mcpmap scan --signing-key PRIVATE` signs `--save-inventory` output even without strict mode (writes `<file>.sig`).
+  - New helpers in `internal/inventory`: `VerifyAndLoad`, `SaveAndSign`, `CheckKeyPair`.
+- **Deterministic JSONL diff export**: `mcpmap diff --out jsonl` emits `mcpmap.diff_event/v1` lines: one `summary` event followed by `added`, `removed` and `changed` events sorted by URL.
+- Version strings reported in HTTP `User-Agent`, MCP `initialize` `clientInfo` and `version` are now derived from the build version (`0.5.0`).
+- Tests: audit chain fields/reopen/tamper matrix (payload edit, seq edit, reorder, leading/middle deletion, prev_hash edit, malformed/blank/legacy lines, tail truncation with head/count), CLI `audit verify`/`verify-audit`, JSONL diff determinism, signature enforcement on `diff` and `scan` (unsigned, half-signed, wrong key, tampered, mismatched keypair, fail-before-traffic), and inventory `VerifyAndLoad`/`SaveAndSign`/`CheckKeyPair`.
+
+### Changed
+
+- `docs/SAFETY.md` and `SECURITY.md` updated for hash-chained audit evidence, strict signature mode and remaining documented limits.
+- README documents new commands/flags and updated roadmap.
 
 ## [0.4.0] - 2026-12-17
 
@@ -74,7 +95,8 @@ Initial alpha release.
 - CT APIs are third-party and may rate-limit; fixture mode is deterministic/offline.
 - Heuristic findings; unauthenticated tools/list does not imply tools are callable.
 
-[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.2.0

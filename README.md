@@ -43,7 +43,7 @@ MCPMap is built for **authorized, scope-limited, passive-first** external attack
    - TLS certificate and HTTP header fingerprinting from those responses.
 5. **Strict scope boundary.** Every request URL, and every redirect target, is checked against `allowed_domains` / `allowed_cidrs`. Out-of-scope redirects are blocked. Loopback/private IPs require `allow_private_addresses: true` **and** an allowed CIDR; link-local/metadata/multicast IPs are **always blocked**. CIDRs authorize literal IP endpoints; MCPMap does **not** sweep IP ranges.
 6. **Rate-limited and budgeted.** Global RPS pacing, per-host and total request caps, response size limit and timeouts come from the scope `limits`. Refused requests are counted and audited.
-7. **Every request is audited.** Active mode writes a JSONL audit log (method, URL, status, bytes, duration, sequence, notes, including `skipped_limit` entries).
+7. **Every request is audited and hash-chained.** Active mode writes a JSONL audit log (method, URL, status, bytes, duration, sequence, notes, including `skipped_limit` entries). Every entry carries `prev_hash` and `hash` (SHA-256 chain, fixed genesis), and `mcpmap audit verify` detects edited, reordered or removed entries. See [docs/audit-log.md](docs/audit-log.md).
 8. **No credentials, no cookies, no auth bypass.** Requests are unauthenticated probes, same as any external client. `TLS verification is disabled for observation only` so self-signed/expired certificates can be fingerprinted; no secrets are sent.
 9. **No proxy.** The HTTP transport ignores `HTTP_PROXY`/`HTTPS_PROXY` so traffic cannot silently leave through an unexpected path.
 
@@ -86,6 +86,17 @@ go test ./...
 ./bin/mcpmap keygen --private mcpmap-private.pem --public mcpmap-public.pem
 ./bin/mcpmap sign inventory.json --key mcpmap-private.pem
 ./bin/mcpmap verify inventory.json --public-key mcpmap-public.pem
+
+# Verify the audit log hash chain (detects edits, reordering, removed entries)
+./bin/mcpmap audit verify audit.jsonl
+# Pin the head/count to also detect tail truncation
+./bin/mcpmap audit verify audit.jsonl --expect-head <hash> --expect-count 12
+
+# Strict signed workflow: verify baseline inputs, sign saved output
+./bin/mcpmap diff --require-signature --public-key mcpmap-public.pem old.json new.json --out jsonl
+./bin/mcpmap scan --scope scope.yaml --active --baseline inventory.json \
+  --require-signature --public-key mcpmap-public.pem --signing-key mcpmap-private.pem \
+  --save-inventory inventory.json --out html --output report.html
 ```
 
 On Windows PowerShell, use `.\bin\mcpmap.exe`.
@@ -97,7 +108,8 @@ On Windows PowerShell, use `.\bin\mcpmap.exe`.
 | `mcpmap init-scope` | Write a scope.yaml template to fill in and get authorized |
 | `mcpmap plan` | Passive discovery + candidate inventory only; never sends probes |
 | `mcpmap scan` | Passive discovery, optional `--active` probes, inventory, diff, risk findings, report |
-| `mcpmap diff <old> <new>` | Compare two saved inventory files (text/JSON/Markdown) |
+| `mcpmap diff <old> <new>` | Compare two saved inventory files (text/JSON/JSONL/Markdown); optional signature enforcement |
+| `mcpmap audit verify <audit.jsonl>` | Verify the hash chain of an audit log (alias: `mcpmap verify-audit`) |
 | `mcpmap keygen` | Generate an Ed25519 key pair for detached file signatures |
 | `mcpmap sign <file>` | Sign an inventory JSON or audit JSONL file into a detached `<file>.sig` |
 | `mcpmap verify <file> --public-key PUB` | Verify a detached signature and file digest before trusting/diffing it |
@@ -118,10 +130,30 @@ On Windows PowerShell, use `.\bin\mcpmap.exe`.
 | `--output/-o FILE` | stdout | Report path |
 | `--fail-on critical\|high\|medium\|low\|none` | high | Exit 2 when findings meet threshold |
 | `--baseline FILE` | none | Previous inventory for diff findings |
+| `--baseline-sig FILE` | `<baseline>.sig` | Detached signature path used when verifying the baseline |
 | `--save-inventory FILE` | none | Write current inventory. If it exists and `--baseline` is not set, it is used as baseline. |
+| `--public-key FILE` | none | Verify the baseline inventory's detached Ed25519 `.sig` before loading/probing (and the saved output if signed) |
+| `--require-signature` / `--verify-signatures` | false | Strict mode: require `--public-key`; require a valid signature for any baseline input; when `--save-inventory` is set, also require `--signing-key` to sign the output |
+| `--signing-key FILE` | none | Sign `--save-inventory` output with this Ed25519 private key (writes `<file>.sig`) |
 | `--now RFC3339` | now | Fix `generated_at`/`observed_at` for tests/reproducibility |
 
-Exit codes: `0` success, `1` usage/runtime/scope error, `2` findings met `--fail-on`.
+Signature enforcement fails closed **before any target traffic**: missing or
+invalid keys, key-pair mismatch, unsigned baselines, wrong keys and tampered
+baseline files all exit `1` with no requests sent. With `--signing-key`, the
+saved inventory is signed after writing and verified against `--public-key`
+when both are supplied.
+
+### `diff` flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--out text\|json\|jsonl\|markdown` | text | Diff output format; `jsonl` emits deterministic `mcpmap.diff_event/v1` lines (summary, added, removed, changed sorted by URL) |
+| `--output/-o FILE` | stdout | Write diff to file |
+| `--public-key FILE` | none | Verify detached `.sig` files for both inventories before diffing |
+| `--require-signature` / `--verify-signatures` | false | Strict mode: require `--public-key` and valid signatures for both inputs |
+| `--baseline-sig FILE` / `--current-sig FILE` | `<input>.sig` | Custom detached signature paths for the two inputs |
+
+Exit codes: `0` success, `1` usage/runtime/scope/signature error, `2` findings met `--fail-on`.
 
 Modes shown in reports: `plan` (candidate-only, no requests), `passive` (no probes performed), `active` (safe probes performed).
 
@@ -238,7 +270,9 @@ Full definitions, false positives and limits are in [docs/findings.md](docs/find
 - Inventory schema `mcpmap.inventory/v1` stores assets keyed by deterministic `asset:<sha256(url)[:12]>`, along with kind, state, HTTP/TLS observations, MCP/A2A/OAuth metadata and `observed_at`.
 - The first active scan can write `--save-inventory inventory.json`; a later scan with the same `--save-inventory` automatically loads the existing file as baseline (or pass `--baseline` explicitly) and writes the updated inventory.
 - Diff detects added/removed URLs and per-URL changes: kind/state/status, MCP tools added/removed, auth state, MCP/A2A versions, A2A skills, security scheme counts, OAuth registration endpoint and TLS certificate hash.
-- `mcpmap diff old.json new.json --out text|json|markdown` works offline.
+- `mcpmap diff old.json new.json --out text|json|jsonl|markdown` works offline. `--out json` emits the `inventory.Diff` object; `--out jsonl` emits deterministic `mcpmap.diff_event/v1` lines (a `summary` line, then `added`, `removed`, `changed` events sorted by URL) for SIEM/CI pipelines.
+- **Opt-in signature enforcement:** `mcpmap diff --require-signature --public-key pub.pem old.json new.json` verifies both detached `.sig` files before loading (use `--public-key` alone to imply the same check). On `scan`, `--require-signature` (or `--public-key`) verifies the baseline before any probes are sent; with `--save-inventory` it requires `--signing-key` to sign the new inventory and verifies the result. Unsigned, tampered or wrong-key files fail closed with exit `1`.
+- **Audit log integrity:** audit entries are hash-chained (`prev_hash`/`hash`); verify with `mcpmap audit verify audit.jsonl` (or `mcpmap verify-audit`). The chain detects edits, reordering and removed leading/middle entries; pin `--expect-head`/`--expect-count` (or sign the log with `mcpmap sign`) to detect tail truncation. Reusing an existing audit path verifies and continues the chain; tampered or pre-v0.5 unchained logs are refused. Schema and algorithm: [docs/audit-log.md](docs/audit-log.md).
 
 ## Evidence and privacy notes
 
@@ -258,14 +292,13 @@ Full definitions, false positives and limits are in [docs/findings.md](docs/find
 - A2A probing covers the two common well-known agent-card paths, not arbitrary registries.
 - OAuth protected-resource metadata is probed at the host root, not per-resource path suffix.
 - No authentication, no credential handling, no exploitation, no `tools/call`.
-- Signed inventories/audit logs use optional detached Ed25519 files (`<file>.sig`) via `keygen`/`sign`/`verify`; files are unsigned by default and the audit log is not yet hash-chained. `diff`/`scan` do not auto-require signatures — verify before use in your workflow.
+- Signed inventories/audit logs use detached Ed25519 files (`<file>.sig`) via `keygen`/`sign`/`verify`; files are unsigned by default and signature enforcement in `scan`/`diff` is opt-in via `--require-signature`/`--public-key`. Detached signatures cover exact file bytes; audit hash chains detect edits/reordering/leading-or-middle deletion, while tail truncation of an unsigned, unpinned audit log is not detectable (use `--expect-head`, `--expect-count`, or sign the log).
 - Findings are heuristics with false positives/negatives; "unauthenticated tools/list" does not mean tools are callable.
 
 **Roadmap:**
 
-- v0.4: CT cache, structured JSONL export, additional A2A registry seeds, hash-chained audit logs.
-- v0.5: Automatic signature enforcement options, scheduled baseline diffs, Slack/webhook alerts, richer TLS chain analysis.
-- Later: optional Shodan/Censys passive import, OAuth flow metadata correlation, enterprise multi-engagement workspace.
+- v0.5 delivered: hash-chained audit logs with `audit verify`, opt-in strict signature enforcement in `diff`/`scan`, deterministic JSONL diff export.
+- Next: CT cache and additional A2A registry seeds, richer TLS chain analysis, scheduled baseline diffs, opt-in Slack/webhook alerts, optional Shodan/Censys passive import, OAuth flow metadata correlation, enterprise multi-engagement workspace.
 
 See [CHANGELOG.md](CHANGELOG.md).
 
@@ -284,7 +317,7 @@ mcpmap/
 │   ├── selftest/           # offline doctor using local dummy servers
 │   └── version/
 ├── examples/               # offline plan scope + passive fixture
-├── docs/                   # scope, safety, findings, architecture
+├── docs/                   # scope, safety, findings, audit-log schema
 └── .github/workflows/ci.yml
 ```
 

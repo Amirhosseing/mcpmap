@@ -14,7 +14,8 @@ MCPMap is an external attack surface discovery tool. Its value depends on being 
 | No CIDR sweeping | CIDRs only authorize literal IP endpoints; MCPMap never enumerates ranges or ports. |
 | Read-only probes | Only MCP `initialize`/`tools/list`, well-known `GET`s and fingerprint `GET`s exist. No `tools/call`, no writes, no exploitation, no auth bypass, no fuzzing. |
 | Rate and budget limits | Global RPS pacing plus per-host and total request caps; body size and timeout caps. Refusals are audited. |
-| Auditable | Active mode writes a JSONL audit entry for every request/error/skipped limit and references the log in the report. |
+| Auditable | Active mode writes a hash-chained JSONL audit entry for every request/error/skipped limit, references the log in the report, and `mcpmap audit verify` detects edits, reordering and removed entries (tail truncation requires a pinned head/count or detached signature). |
+| Optional strict integrity | `--require-signature` with a pinned Ed25519 public key verifies signed baselines/inputs and signed outputs, failing closed before target traffic. Off by default. |
 | No proxy surprises | The HTTP transport ignores proxy environment variables. |
 | No credentials | No auth headers/cookies; requests are unauthenticated like any external observer. |
 

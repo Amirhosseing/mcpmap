@@ -299,7 +299,7 @@ func (p *Prober) probeMCP(ctx context.Context, c discover.Candidate, a *inventor
 		p.probeMCPSigned(ctx, c, a)
 		return
 	}
-	initReq := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcpmap","version":"0.2.0"}}}`)
+	initReq := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcpmap","version":"` + version.Version + `"}}}`)
 	resp, body, err := p.do(ctx, http.MethodPost, c.URL, initReq, "application/json, text/event-stream", "application/json")
 	if err != nil {
 		var le *limitError

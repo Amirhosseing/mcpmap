@@ -18,6 +18,7 @@ import (
 
 	"github.com/Amirhosseing/mcpmap/internal/inventory"
 	"github.com/Amirhosseing/mcpmap/internal/scope"
+	"github.com/Amirhosseing/mcpmap/internal/version"
 )
 
 // Fixture is an offline passive-discovery snapshot for deterministic planning/tests.
@@ -390,7 +391,7 @@ func fetchCT(ctx context.Context, client *http.Client, source, domain string) ([
 	case "crt.sh":
 		u := "https://crt.sh/?q=%25." + url.QueryEscape(domain) + "&output=json"
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		req.Header.Set("User-Agent", "MCPMap/0.1.0 (authorized security research)")
+		req.Header.Set("User-Agent", "MCPMap/"+version.Version+" (authorized security research)")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
@@ -421,7 +422,7 @@ func fetchCT(ctx context.Context, client *http.Client, source, domain string) ([
 	default: // certspotter
 		u := "https://api.certspotter.com/v1/issuances?domain=" + url.QueryEscape(domain) + "&include_subdomains=true&expand=dns_names"
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		req.Header.Set("User-Agent", "MCPMap/0.1.0 (authorized security research)")
+		req.Header.Set("User-Agent", "MCPMap/"+version.Version+" (authorized security research)")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err

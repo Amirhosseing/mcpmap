@@ -97,3 +97,78 @@ func TestSignVerifyFile(t *testing.T) {
 		t.Error("signing missing file should fail")
 	}
 }
+
+func TestVerifyAndLoadSaveAndSignAndKeyPair(t *testing.T) {
+	dir := t.TempDir()
+	priv := filepath.Join(dir, "priv.pem")
+	pub := filepath.Join(dir, "pub.pem")
+	otherPriv := filepath.Join(dir, "other-priv.pem")
+	otherPub := filepath.Join(dir, "other-pub.pem")
+	if _, err := GenerateKeypair(priv, pub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GenerateKeypair(otherPriv, otherPub); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckKeyPair(priv, pub); err != nil {
+		t.Errorf("matching key pair rejected: %v", err)
+	}
+	if err := CheckKeyPair(priv, otherPub); err == nil || !strings.Contains(err.Error(), "does not match public key") {
+		t.Errorf("mismatched key pair error = %v", err)
+	}
+	if err := CheckKeyPair(filepath.Join(dir, "missing.pem"), pub); err == nil {
+		t.Error("missing private key should fail")
+	}
+	inv := Inventory{Schema: Schema, Engagement: "TEST", Assets: []Asset{{
+		ID: AssetID("https://mcp.example.test/mcp"), URL: "https://mcp.example.test/mcp", Host: "mcp.example.test",
+		Scheme: "https", Port: 443, Path: "/mcp", Kind: KindMCP, State: StateReachable,
+	}}}
+	path := filepath.Join(dir, "inventory.json")
+	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	sig, err := SaveAndSign(inv, path, priv, "", now)
+	if err != nil {
+		t.Fatalf("save and sign: %v", err)
+	}
+	if sig.File != "inventory.json" || sig.SignedAt != "2026-12-22T00:00:00Z" {
+		t.Errorf("signature = %+v", sig)
+	}
+	loaded, verified, err := VerifyAndLoad(path, pub, "")
+	if err != nil {
+		t.Fatalf("verify and load: %v", err)
+	}
+	if verified.SHA256 != sig.SHA256 || len(loaded.Assets) != 1 || loaded.Assets[0].URL != "https://mcp.example.test/mcp" {
+		t.Errorf("loaded = %+v verified = %+v", loaded, verified)
+	}
+	// Missing signature fails before loading.
+	if _, _, err := VerifyAndLoad(path, pub, filepath.Join(dir, "missing.sig")); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
+		t.Errorf("missing signature error = %v", err)
+	}
+	// Wrong key fails.
+	if _, _, err := VerifyAndLoad(path, otherPub, ""); err == nil || !strings.Contains(err.Error(), "key id") {
+		t.Errorf("wrong key error = %v", err)
+	}
+	// Tampered file fails.
+	if err := os.WriteFile(path, append(mustReadFile(t, path), ' '), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := VerifyAndLoad(path, pub, ""); err == nil || !strings.Contains(err.Error(), "does not match signed digest") {
+		t.Errorf("tampered error = %v", err)
+	}
+	// Custom signature path works for SaveAndSign/VerifyAndLoad.
+	custom := filepath.Join(dir, "custom.sig")
+	if _, err := SaveAndSign(inv, path, priv, custom, now); err != nil {
+		t.Fatalf("save and sign custom: %v", err)
+	}
+	if _, _, err := VerifyAndLoad(path, pub, custom); err != nil {
+		t.Errorf("verify and load custom sig: %v", err)
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
