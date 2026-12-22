@@ -4,6 +4,10 @@ All notable changes to MCPMap are documented here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Changed
+
+- Release workflow now attests every archive and `checksums.txt` with GitHub build provenance (`actions/attest-build-provenance`, keyless OIDC); verify a downloaded archive with `gh attestation verify <archive> --repo Amirhosseing/mcpmap` (applies to releases tagged after this change).
+
 ### Planned
 
 - CT cache, additional A2A registry seeds, richer TLS chain analysis.
