@@ -263,19 +263,30 @@ func (s *Scope) HostAllowed(host string) error {
 		return fmt.Errorf("empty host")
 	}
 	if ip := net.ParseIP(h); ip != nil {
-		if AlwaysBlockedIP(ip) {
-			return fmt.Errorf("IP %s is link-local/metadata/multicast and always blocked", ip)
-		}
-		if IsPrivateIP(ip) && !s.AllowPrivateAddresses {
-			return fmt.Errorf("IP %s is private/loopback; set allow_private_addresses: true and add it to allowed_cidrs", ip)
-		}
-		if !s.ipInCIDRs(ip) {
-			return fmt.Errorf("IP %s is not in allowed_cidrs", ip)
-		}
-		return nil
+		return s.IPAllowed(ip)
 	}
 	if !s.DomainInScope(h) {
 		return fmt.Errorf("host %q is outside allowed_domains", host)
+	}
+	return nil
+}
+
+// IPAllowed checks a resolved IP address against the scope's address policy.
+// It is applied to every address a hostname resolves to (and at dial time) so
+// a name in allowed_domains cannot be used to reach link-local, metadata,
+// loopback or private addresses.
+func (s *Scope) IPAllowed(ip net.IP) error {
+	if ip == nil {
+		return fmt.Errorf("empty IP address")
+	}
+	if AlwaysBlockedIP(ip) {
+		return fmt.Errorf("IP %s is link-local/metadata/multicast and always blocked", ip)
+	}
+	if IsPrivateIP(ip) && !s.AllowPrivateAddresses {
+		return fmt.Errorf("IP %s is private/loopback; set allow_private_addresses: true and add it to allowed_cidrs", ip)
+	}
+	if !s.ipInCIDRs(ip) {
+		return fmt.Errorf("IP %s is not in allowed_cidrs", ip)
 	}
 	return nil
 }
