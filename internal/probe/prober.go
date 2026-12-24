@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -38,6 +39,51 @@ type Prober struct {
 	now       func() time.Time
 }
 
+// guardedDial resolves the target and checks every resolved address against
+// the scope's address policy before connecting. Hostnames are validated by
+// name at the URL level, but a name in allowed_domains can resolve (or be
+// rebound) to a link-local, metadata, loopback or private address; checking at
+// dial time closes that gap for both direct requests and redirects.
+func guardedDial(sc *scope.Scope, dialer *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		var ips []net.IP
+		if ip := net.ParseIP(host); ip != nil {
+			ips = []net.IP{ip}
+		} else {
+			resolved, rerr := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if rerr != nil {
+				return nil, rerr
+			}
+			for _, a := range resolved {
+				ips = append(ips, a.IP)
+			}
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("host %q resolved to no addresses", host)
+		}
+		// Every resolved address must satisfy the scope before any connection is
+		// attempted: a hostname that resolves to even one blocked address is refused.
+		for _, ip := range ips {
+			if err := sc.IPAllowed(ip); err != nil {
+				return nil, fmt.Errorf("blocked address for %q: %w", host, err)
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if derr == nil {
+				return conn, nil
+			}
+			lastErr = derr
+		}
+		return nil, lastErr
+	}
+}
+
 // NewProber builds a prober for an authorized scope.
 func NewProber(sc *scope.Scope, audit *Audit, now func() time.Time) *Prober {
 	if now == nil {
@@ -47,8 +93,12 @@ func NewProber(sc *scope.Scope, audit *Audit, now func() time.Time) *Prober {
 	if len(sc.Authorization.Contacts) > 0 {
 		contact = sc.Authorization.Contacts[0]
 	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		Proxy: nil,
+		// Resolve and vet every dialled address against the scope so a hostname
+		// cannot reach link-local/metadata/private addresses.
+		DialContext: guardedDial(sc, dialer),
 		// TLS verification is deliberately disabled for passive fingerprinting of
 		// arbitrary in-scope endpoints (self-signed/expired certs must be observed,
 		// not trusted). No credentials are ever sent.
