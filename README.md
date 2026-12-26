@@ -50,6 +50,23 @@ MCPMap is built for **authorized, scope-limited, passive-first** external attack
 
 If you need to test internal services, model them as explicit authorized endpoints and keep `allow_private_addresses` limited to the exact CIDRs. See [docs/SAFETY.md](docs/SAFETY.md).
 
+## Install
+
+Prebuilt binaries for Linux, macOS and Windows are published on the [releases page](https://github.com/Amirhosseing/mcpmap/releases); see [Verifying releases](#verifying-releases) before running downloaded archives.
+
+```sh
+# Homebrew (macOS / Linux) — this repository also doubles as a tap
+brew tap Amirhosseing/mcpmap https://github.com/Amirhosseing/mcpmap && brew install mcpmap
+
+# Scoop (Windows) — this repository also doubles as a bucket
+scoop bucket add mcpmap https://github.com/Amirhosseing/mcpmap && scoop install mcpmap
+
+# Go install
+go install github.com/Amirhosseing/mcpmap/cmd/mcpmap@latest
+```
+
+A Windows Package Manager (winget) singleton manifest is maintained at [`packaging/winget/Amirhosseing.MCPMap.yaml`](packaging/winget/Amirhosseing.MCPMap.yaml); submission to `microsoft/winget-pkgs` is manual (for example `wingetcreate submit`). Packaging manifests are refreshed after each release by [`scripts/update_packaging.py`](scripts/update_packaging.py) (run `python3 scripts/update_packaging.py --version <ver> --checksums dist/checksums.txt --check` to verify them).
+
 ## Quick start
 
 Requires Go 1.27.5+.
@@ -344,8 +361,11 @@ mcpmap/
 │   ├── schemacheck/        # stdlib JSON Schema validator + schema tests
 │   ├── selftest/           # offline doctor using local dummy servers
 │   └── version/
+├── Formula/mcpmap.rb       # Homebrew formula (repository doubles as a tap)
+├── bucket/mcpmap.json      # Scoop manifest (repository doubles as a bucket)
+├── packaging/winget/       # winget singleton manifest (manual submission)
 ├── schemas/                # published JSON Schema (mcpmap.inventory.v1) + example
-├── scripts/                # build-release.sh, make-sbom.py (CycloneDX 1.5 SBOMs)
+├── scripts/                # build-release.sh, make-sbom.py, update_packaging.py
 ├── examples/               # offline plan scope + passive fixture
 ├── docs/                   # scope, safety, findings, audit-log schema
 └── .github/workflows/      # ci, release (attest + cosign), codeql, scorecard

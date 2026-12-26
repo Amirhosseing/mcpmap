@@ -1,0 +1,40 @@
+# Singleton manifest refreshed by scripts/update_packaging.py from the release
+# checksums.txt. Submission to winget-pkgs is manual (wingetcreate submit).
+PackageIdentifier: Amirhosseing.MCPMap
+PackageVersion: 0.5.1
+PackageLocale: en-US
+Publisher: Amirhosseing
+PublisherUrl: https://github.com/Amirhosseing
+PublisherSupportUrl: https://github.com/Amirhosseing/mcpmap/issues
+PackageName: MCPMap
+PackageUrl: https://github.com/Amirhosseing/mcpmap
+License: Apache-2.0
+LicenseUrl: https://github.com/Amirhosseing/mcpmap/blob/main/LICENSE
+ShortDescription: Passive-first external attack surface discovery for MCP, A2A and AI-agent endpoints
+Description: >-
+  MCPMap finds shadow MCP servers, A2A agents and OAuth metadata on domains you
+  are explicitly authorized to assess, fingerprints them with safe read-only
+  probes, keeps a baseline inventory, and reports exposure risks with an
+  auditable request log. It is passive-first with strict scope validation and
+  never sends tools/call or state-changing requests.
+Moniker: mcpmap
+Tags:
+  - security
+  - mcp
+  - a2a
+  - ai-agents
+  - attack-surface
+  - discovery
+  - devsecops
+ReleaseNotesUrl: https://github.com/Amirhosseing/mcpmap/releases/latest
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    InstallerUrl: https://github.com/Amirhosseing/mcpmap/releases/download/v0.5.1/mcpmap_0.5.1_windows_amd64.zip
+    InstallerSha256: b2b37a5889f09ed865ade258fa9e7ec76b04db7c08d9da143e3f72f5dffb495b
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: mcpmap_0.5.1_windows_amd64/mcpmap.exe
+        PortableCommandAlias: mcpmap
+ManifestType: singleton
+ManifestVersion: 1.6.0

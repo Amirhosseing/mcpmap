@@ -1,0 +1,27 @@
+{
+  "version": "0.5.1",
+  "description": "Passive-first external attack surface discovery for MCP, A2A and AI-agent endpoints",
+  "homepage": "https://github.com/Amirhosseing/mcpmap",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Amirhosseing/mcpmap/releases/download/v0.5.1/mcpmap_0.5.1_windows_amd64.zip",
+      "hash": "b2b37a5889f09ed865ade258fa9e7ec76b04db7c08d9da143e3f72f5dffb495b"
+    }
+  },
+  "extract_dir": "mcpmap_0.5.1_windows_amd64",
+  "bin": "mcpmap.exe",
+  "checkver": {
+    "github": "https://github.com/Amirhosseing/mcpmap"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Amirhosseing/mcpmap/releases/download/v$version/mcpmap_$version_windows_amd64.zip"
+      }
+    },
+    "hash": {
+      "url": "$baseurl/checksums.txt"
+    }
+  }
+}

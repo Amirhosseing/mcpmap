@@ -4,6 +4,10 @@ All notable changes to MCPMap are documented here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Changed
+
+- **Distribution packaging**: added the Homebrew formula (`Formula/mcpmap.rb`), Scoop manifest (`bucket/mcpmap.json`), winget singleton manifest (`packaging/winget/Amirhosseing.MCPMap.yaml`, manual submission) and stdlib `scripts/update_packaging.py` (`--version`, `--checksums`, `--repo`, `--check`), plus a post-publish release-workflow step that commits refreshed manifests back to `main`. README now documents Homebrew, Scoop and `go install` installation.
+
 ### Planned
 
 - CT cache, additional A2A registry seeds, richer TLS chain analysis.
