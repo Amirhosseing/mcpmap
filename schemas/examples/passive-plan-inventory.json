@@ -1,0 +1,157 @@
+{
+  "schema": "mcpmap.inventory/v1",
+  "generated_at": "2026-12-17T00:00:00Z",
+  "engagement": "DEMO-PLAN-2026",
+  "assets": [
+    {
+      "id": "asset:9fc8a521b825",
+      "url": "https://agents.demo.test/.well-known/agent-card.json",
+      "host": "agents.demo.test",
+      "ips": [
+        "203.0.113.11"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/.well-known/agent-card.json",
+      "kind": "a2a",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    },
+    {
+      "id": "asset:5f712e639301",
+      "url": "https://agents.demo.test/.well-known/agent.json",
+      "host": "agents.demo.test",
+      "ips": [
+        "203.0.113.11"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/.well-known/agent.json",
+      "kind": "a2a",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    },
+    {
+      "id": "asset:9ccceabf83a7",
+      "url": "https://agents.demo.test/.well-known/oauth-authorization-server",
+      "host": "agents.demo.test",
+      "ips": [
+        "203.0.113.11"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/.well-known/oauth-authorization-server",
+      "kind": "oauth_metadata",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    },
+    {
+      "id": "asset:4ad8b17ef03c",
+      "url": "https://agents.demo.test/.well-known/oauth-protected-resource",
+      "host": "agents.demo.test",
+      "ips": [
+        "203.0.113.11"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/.well-known/oauth-protected-resource",
+      "kind": "oauth_metadata",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    },
+    {
+      "id": "asset:e5cd2595eb27",
+      "url": "https://agents.demo.test/mcp",
+      "host": "agents.demo.test",
+      "ips": [
+        "203.0.113.11"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/mcp",
+      "kind": "mcp",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    },
+    {
+      "id": "asset:129a3b8a5fcc",
+      "url": "https://mcp.demo.test/.well-known/agent-card.json",
+      "host": "mcp.demo.test",
+      "ips": [
+        "203.0.113.10"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/.well-known/agent-card.json",
+      "kind": "a2a",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    },
+    {
+      "id": "asset:808b7ad943e4",
+      "url": "https://mcp.demo.test/.well-known/agent.json",
+      "host": "mcp.demo.test",
+      "ips": [
+        "203.0.113.10"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/.well-known/agent.json",
+      "kind": "a2a",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    },
+    {
+      "id": "asset:1354cbf1baba",
+      "url": "https://mcp.demo.test/.well-known/oauth-authorization-server",
+      "host": "mcp.demo.test",
+      "ips": [
+        "203.0.113.10"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/.well-known/oauth-authorization-server",
+      "kind": "oauth_metadata",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    },
+    {
+      "id": "asset:f0cf243c1ee4",
+      "url": "https://mcp.demo.test/.well-known/oauth-protected-resource",
+      "host": "mcp.demo.test",
+      "ips": [
+        "203.0.113.10"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/.well-known/oauth-protected-resource",
+      "kind": "oauth_metadata",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    },
+    {
+      "id": "asset:f71936706925",
+      "url": "https://mcp.demo.test/mcp",
+      "host": "mcp.demo.test",
+      "ips": [
+        "203.0.113.10"
+      ],
+      "scheme": "https",
+      "port": 443,
+      "path": "/mcp",
+      "kind": "mcp",
+      "state": "candidate",
+      "source": "fixture",
+      "observed_at": "2026-12-17T00:00:00Z"
+    }
+  ]
+}

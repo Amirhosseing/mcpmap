@@ -16,6 +16,7 @@ import (
 
 	"github.com/Amirhosseing/mcpmap/internal/inventory"
 	"github.com/Amirhosseing/mcpmap/internal/probe"
+	"github.com/Amirhosseing/mcpmap/internal/schemacheck"
 )
 
 func runCLI(t *testing.T, args ...string) (int, string, string) {
@@ -79,7 +80,7 @@ func TestInitScopeDetectionsDoctor(t *testing.T) {
 		t.Errorf("doctor code=%d stderr=%s\n%s", code, errOut, out)
 	}
 	code, out, _ = runCLI(t, "version")
-	if code != 0 || !strings.Contains(out, "mcpmap 0.5.0") {
+	if code != 0 || !strings.Contains(out, "mcpmap 0.5.1") {
 		t.Errorf("version = %q", out)
 	}
 	code, out, _ = runCLI(t, "help")
@@ -223,6 +224,11 @@ passive:
 	inv, err := os.ReadFile(invPath)
 	if err != nil || !strings.Contains(string(inv), `"schema": "mcpmap.inventory/v1"`) || !strings.Contains(string(inv), "mcp.demo.test") {
 		t.Errorf("inventory file not saved correctly: %v", err)
+	}
+	// A freshly produced passive-fixture inventory must validate against the published schema.
+	schemaPath := filepath.Join("..", "..", "schemas", "mcpmap.inventory.v1.schema.json")
+	if err := schemacheck.Validate(schemaPath, invPath); err != nil {
+		t.Errorf("saved inventory does not validate against %s: %v", schemaPath, err)
 	}
 	// diff identical inventories.
 	code, out, _ = runCLI(t, "diff", invPath, invPath, "--out", "text")

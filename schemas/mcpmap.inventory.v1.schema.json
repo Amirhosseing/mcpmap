@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Amirhosseing/mcpmap/blob/main/schemas/mcpmap.inventory.v1.schema.json",
+  "title": "MCPMap inventory (mcpmap.inventory/v1)",
+  "description": "Saved external attack-surface snapshot written by `mcpmap plan|scan --save-inventory` and read by `mcpmap diff`/baseline scans. The Go loader rejects unknown fields, so objects are closed (additionalProperties: false).",
+  "type": "object",
+  "required": ["schema", "assets"],
+  "properties": {
+    "schema": {
+      "const": "mcpmap.inventory/v1"
+    },
+    "generated_at": {
+      "type": "string",
+      "description": "RFC 3339 generation timestamp (fixed by --now)."
+    },
+    "engagement": {
+      "type": "string"
+    },
+    "assets": {
+      "type": ["array", "null"],
+      "description": "Assets sorted by URL then ID. An empty inventory may serialize as null.",
+      "items": {
+        "$ref": "#/$defs/asset"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "asset": {
+      "type": "object",
+      "required": ["id", "url", "host", "scheme", "kind", "state"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^asset:[0-9a-f]{12}$",
+          "description": "Deterministic ID: asset:<first 12 hex chars of SHA-256(url)>."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ips": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "scheme": {
+          "type": "string",
+          "enum": ["http", "https"]
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "path": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["mcp", "a2a", "oauth_metadata", "unknown", "candidate"]
+        },
+        "state": {
+          "type": "string",
+          "enum": ["candidate", "reachable", "not_found", "unreachable", "blocked"]
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599,
+          "description": "HTTP status observed by an active probe."
+        },
+        "source": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "tls": {
+          "$ref": "#/$defs/tlsInfo"
+        },
+        "mcp": {
+          "$ref": "#/$defs/mcpInfo"
+        },
+        "a2a": {
+          "$ref": "#/$defs/a2aInfo"
+        },
+        "oauth": {
+          "$ref": "#/$defs/oauthInfo"
+        },
+        "error": {
+          "type": "string"
+        },
+        "observed_at": {
+          "type": "string",
+          "description": "RFC 3339 observation timestamp."
+        }
+      },
+      "additionalProperties": false
+    },
+    "tlsInfo": {
+      "type": "object",
+      "required": ["hostname_valid", "days_until_expiry"],
+      "properties": {
+        "version": { "type": "string" },
+        "cipher": { "type": "string" },
+        "subject": { "type": "string" },
+        "issuer": { "type": "string" },
+        "dns_names": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "not_before": { "type": "string" },
+        "not_after": { "type": "string" },
+        "sha256": { "type": "string" },
+        "self_signed": { "type": "boolean" },
+        "expired": { "type": "boolean" },
+        "hostname_valid": { "type": "boolean" },
+        "days_until_expiry": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "mcpInfo": {
+      "type": "object",
+      "required": ["auth_required"],
+      "properties": {
+        "server_name": { "type": "string" },
+        "server_version": { "type": "string" },
+        "protocol_version": { "type": "string" },
+        "capabilities": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "tools": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/tool" }
+        },
+        "auth_required": { "type": "boolean" },
+        "unauthenticated": { "type": "boolean" },
+        "auth_schemes": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "tool": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "read_only_hint": { "type": "boolean" },
+        "destructive_hint": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "a2aInfo": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "url": { "type": "string" },
+        "version": { "type": "string" },
+        "skills": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "security_schemes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "security_requirements": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "oauthInfo": {
+      "type": "object",
+      "properties": {
+        "issuer": { "type": "string" },
+        "authorization_servers": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "scopes_supported": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "registration_endpoint": { "type": "string" },
+        "bearer_methods_supported": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
