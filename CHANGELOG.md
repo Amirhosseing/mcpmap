@@ -4,14 +4,30 @@ All notable changes to MCPMap are documented here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-### Changed
-
-- Release workflow now attests every archive and `checksums.txt` with GitHub build provenance (`actions/attest-build-provenance`, keyless OIDC); verify a downloaded archive with `gh attestation verify <archive> --repo Amirhosseing/mcpmap` (applies to releases tagged after this change).
-
 ### Planned
 
 - CT cache, additional A2A registry seeds, richer TLS chain analysis.
 - Scheduled baseline diffs, opt-in Slack/webhook alerts, optional Shodan/Censys passive import and multi-engagement workspace.
+
+## [0.5.1] - 2026-12-26
+
+### Added
+
+- **Release SBOMs**: `scripts/make-sbom.py` (Python stdlib only) generates a CycloneDX 1.5 JSON SBOM (`dist/<archive>.cdx.json`) for every release archive, hashing every regular file member, and rewrites `dist/checksums.txt` so it covers all archives and SBOMs.
+- **Keyless release signing and verification**: the release workflow signs every archive, SBOM and `checksums.txt` with cosign (`*.sigstore.json` bundles via GitHub Actions OIDC) and verifies both build-provenance attestations (`gh attestation verify`) and signatures (`cosign verify-blob`) before publishing the GitHub Release.
+- **Published inventory JSON Schema**: [`schemas/mcpmap.inventory.v1.schema.json`](schemas/mcpmap.inventory.v1.schema.json) (JSON Schema draft 2020-12, schema id `mcpmap.inventory/v1`), with [`schemas/README.md`](schemas/README.md), a deterministic example generated from the offline passive fixture, a stdlib-only validator in `internal/schemacheck`, and validation in `go test ./...`.
+- **CodeQL and OpenSSF Scorecard** workflows (`.github/workflows/codeql.yml`, `.github/workflows/scorecard.yml`) with actions pinned to verified commit SHAs.
+- **CI reliability**: the macOS test job now runs on `macos-15-intel`, CI uses `concurrency` to cancel superseded runs, and every job has a `timeout-minutes` bound.
+
+### Fixed
+
+- **Probe dial-time address guard**: scope validation now vets resolved IP addresses at dial time (`Scope.IPAllowed`, reused by `HostAllowed`, plus a guarded `DialContext` on the prober transport), so an allowed hostname that resolves or rebinds to metadata, loopback, private or link-local addresses cannot be contacted. Adds regression tests. (#1)
+
+### Changed
+
+- Version bumped to `0.5.1`.
+- Release workflow now attests every archive, generated SBOM and `checksums.txt` with GitHub build provenance (`actions/attest-build-provenance`, keyless OIDC), active for v0.5.1 and later. Verify downloaded artifacts with `gh attestation verify <archive> --repo Amirhosseing/mcpmap`; see README "Verifying releases".
+- README documents release verification (checksums, provenance attestations, cosign bundles), SBOMs, CodeQL/Scorecard and the published inventory schema; `SECURITY.md` and `CONTRIBUTING.md` updated for release artifacts and schema validation.
 
 ## [0.5.0] - 2026-12-22
 
@@ -99,7 +115,8 @@ Initial alpha release.
 - CT APIs are third-party and may rate-limit; fixture mode is deterministic/offline.
 - Heuristic findings; unauthenticated tools/list does not imply tools are callable.
 
-[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.3.0

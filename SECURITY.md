@@ -10,6 +10,20 @@
 
 MCPMap is alpha software. Fixes are applied to the latest release and `main`.
 
+## Release integrity
+
+Release assets include a CycloneDX 1.5 SBOM per archive (`*.cdx.json`), GitHub build-provenance attestations, and keyless cosign signature bundles (`*.sigstore.json`), including for `checksums.txt`. Before running a downloaded archive, verify it:
+
+```sh
+sha256sum -c checksums.txt --ignore-missing
+gh attestation verify <archive> --repo Amirhosseing/mcpmap
+cosign verify-blob --bundle <archive>.sigstore.json \
+  --certificate-identity "https://github.com/Amirhosseing/mcpmap/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <archive>
+```
+
+See [README.md](README.md#verifying-releases) for a concrete example and the list of signed artifacts.
+
 ## Reporting a vulnerability
 
 Please **do not open a public issue** for security vulnerabilities.

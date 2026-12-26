@@ -32,6 +32,8 @@ go run ./cmd/mcpmap doctor
 
 The `doctor` self-test starts local dummy MCP/A2A/OAuth/TLS servers on loopback, exercises scope/prober/risk/diff and requires 8/8 rule coverage.
 
+`go test ./...` also validates the inventory JSON Schema (`schemas/mcpmap.inventory.v1.schema.json`) via `internal/schemacheck` and a fresh passive-fixture inventory produced by `cmd/mcpmap` tests. Release tooling lives in `scripts/` (`build-release.sh`, `make-sbom.py`); the SBOM generator is Python stdlib-only and should pass `python -X utf8 -m py_compile scripts/make-sbom.py`.
+
 ## Repository layout
 
 | Path | Purpose |
@@ -43,8 +45,12 @@ The `doctor` self-test starts local dummy MCP/A2A/OAuth/TLS servers on loopback,
 | `internal/inventory/` | Inventory schema, normalization, baseline diff |
 | `internal/risk/` | ASM-001…ASM-008 rules |
 | `internal/report/` | Text, JSON, Markdown, HTML reports |
+| `internal/schemacheck/` | Stdlib JSON Schema validator + published schema tests |
 | `internal/selftest/` | Offline doctor self-test |
+| `schemas/` | Published JSON Schema (`mcpmap.inventory.v1`) + deterministic example |
+| `scripts/` | Release archive builder and CycloneDX SBOM generator (`make-sbom.py`) |
 | `examples/` | Offline plan scope + passive fixture |
+| `.github/workflows/` | CI, release (SBOM + attest + cosign), CodeQL, Scorecard |
 
 ## Adding a probe
 
@@ -83,11 +89,15 @@ The `doctor` self-test starts local dummy MCP/A2A/OAuth/TLS servers on loopback,
 - Only synthetic data: reserved `.test`/`.example` domains, documentation IPs (`203.0.113.0/24`), local loopback servers in tests.
 - Passive fixture tests must set `passive.ct: false`, `passive.dns: false` or provide `--passive-fixture`.
 - CLI tests must pass `--now` for deterministic timestamps and explicit temp audit/inventory paths.
+- Inventory format changes must update `schemas/mcpmap.inventory.v1.schema.json` (and its example/test assertions); schema tests are part of `go test ./...`.
+- Release workflow changes must keep actions pinned to verified commit SHAs; SBOM generation is stdlib-only Python (`scripts/make-sbom.py`).
 
 ## Pull request checklist
 
-- [ ] `go test ./...` passes.
+- [ ] `go test ./...` passes (includes inventory JSON Schema validation).
 - [ ] `go vet ./...` passes.
+- [ ] `python -X utf8 -m py_compile scripts/make-sbom.py` passes when release scripts change.
+- [ ] `schemas/` updated if the inventory format changed.
 - [ ] `go run ./cmd/mcpmap doctor` reports `8/8` (or updated rule count), `status: OK`.
 - [ ] No-request and scope/redirect safety tests still pass.
 - [ ] Docs (README, scope, findings, safety, CHANGELOG) updated.

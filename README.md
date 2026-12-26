@@ -5,6 +5,7 @@
 MCPMap finds shadow MCP servers, A2A agents and OAuth metadata exposed on domains you are **explicitly authorized** to assess, fingerprints them with safe read-only probes, keeps a baseline inventory, and reports exposure risks with an auditable request log.
 
 [![CI](https://github.com/Amirhosseing/mcpmap/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirhosseing/mcpmap/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Amirhosseing/mcpmap/badge)](https://scorecard.dev/viewer/?uri=github.com/Amirhosseing/mcpmap)
 [![Release](https://img.shields.io/github/v/release/Amirhosseing/mcpmap)](https://github.com/Amirhosseing/mcpmap/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -100,6 +101,31 @@ go test ./...
 ```
 
 On Windows PowerShell, use `.\bin\mcpmap.exe`.
+
+## Verifying releases
+
+Every release archive (`*.tar.gz` / `*.zip`), every CycloneDX 1.5 SBOM
+(`*.cdx.json`, one per archive) and `checksums.txt` carries a GitHub
+build-provenance attestation and a keyless cosign signature bundle
+(`*.sigstore.json`). `checksums.txt` lists all archives and SBOMs. Download
+the assets for a release (for example `v0.5.1`; substitute the tag and
+archive name) into one directory, then verify before running:
+
+```sh
+sha256sum -c checksums.txt --ignore-missing
+gh attestation verify mcpmap_0.5.1_linux_amd64.tar.gz --repo Amirhosseing/mcpmap
+cosign verify-blob --bundle mcpmap_0.5.1_linux_amd64.tar.gz.sigstore.json \
+  --certificate-identity "https://github.com/Amirhosseing/mcpmap/.github/workflows/release.yml@refs/tags/v0.5.1" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  mcpmap_0.5.1_linux_amd64.tar.gz
+```
+
+Use the same `gh attestation verify` / `cosign verify-blob` commands for any
+archive, its `*.cdx.json` SBOM, or `checksums.txt` (with the matching
+`*.sigstore.json` bundle and tag identity). The release workflow runs these
+verification commands in CI before publishing anything. CodeQL and OpenSSF
+Scorecard also run in CI (`.github/workflows/codeql.yml`,
+`.github/workflows/scorecard.yml`).
 
 ## Commands
 
@@ -267,7 +293,7 @@ Full definitions, false positives and limits are in [docs/findings.md](docs/find
 
 ## Inventory and baseline diff
 
-- Inventory schema `mcpmap.inventory/v1` stores assets keyed by deterministic `asset:<sha256(url)[:12]>`, along with kind, state, HTTP/TLS observations, MCP/A2A/OAuth metadata and `observed_at`.
+- Inventory schema `mcpmap.inventory/v1` stores assets keyed by deterministic `asset:<sha256(url)[:12]>`, along with kind, state, HTTP/TLS observations, MCP/A2A/OAuth metadata and `observed_at`. The published JSON Schema (draft 2020-12) is [schemas/mcpmap.inventory.v1.schema.json](schemas/mcpmap.inventory.v1.schema.json); see [schemas/README.md](schemas/README.md) for the compatibility policy. `go test ./...` validates a fresh inventory produced from the offline passive fixture against it, and a deterministic example lives at [schemas/examples/passive-plan-inventory.json](schemas/examples/passive-plan-inventory.json).
 - The first active scan can write `--save-inventory inventory.json`; a later scan with the same `--save-inventory` automatically loads the existing file as baseline (or pass `--baseline` explicitly) and writes the updated inventory.
 - Diff detects added/removed URLs and per-URL changes: kind/state/status, MCP tools added/removed, auth state, MCP/A2A versions, A2A skills, security scheme counts, OAuth registration endpoint and TLS certificate hash.
 - `mcpmap diff old.json new.json --out text|json|jsonl|markdown` works offline. `--out json` emits the `inventory.Diff` object; `--out jsonl` emits deterministic `mcpmap.diff_event/v1` lines (a `summary` line, then `added`, `removed`, `changed` events sorted by URL) for SIEM/CI pipelines.
@@ -298,6 +324,7 @@ Full definitions, false positives and limits are in [docs/findings.md](docs/find
 **Roadmap:**
 
 - v0.5 delivered: hash-chained audit logs with `audit verify`, opt-in strict signature enforcement in `diff`/`scan`, deterministic JSONL diff export.
+- v0.5.1 delivered: dial-time resolved-address vetting for scope policy, signed release artifacts (CycloneDX 1.5 SBOMs, build-provenance attestations, keyless cosign bundles), published inventory JSON Schema, CodeQL + OpenSSF Scorecard workflows.
 - Next: CT cache and additional A2A registry seeds, richer TLS chain analysis, scheduled baseline diffs, opt-in Slack/webhook alerts, optional Shodan/Censys passive import, OAuth flow metadata correlation, enterprise multi-engagement workspace.
 
 See [CHANGELOG.md](CHANGELOG.md).
@@ -314,11 +341,14 @@ mcpmap/
 │   ├── inventory/          # inventory format, deterministic save/load, baseline diff
 │   ├── risk/               # ASM-001 … ASM-008 findings
 │   ├── report/             # text, JSON, Markdown, HTML renderers
+│   ├── schemacheck/        # stdlib JSON Schema validator + schema tests
 │   ├── selftest/           # offline doctor using local dummy servers
 │   └── version/
+├── schemas/                # published JSON Schema (mcpmap.inventory.v1) + example
+├── scripts/                # build-release.sh, make-sbom.py (CycloneDX 1.5 SBOMs)
 ├── examples/               # offline plan scope + passive fixture
 ├── docs/                   # scope, safety, findings, audit-log schema
-└── .github/workflows/ci.yml
+└── .github/workflows/      # ci, release (attest + cosign), codeql, scorecard
 ```
 
 ## Agent Security Stack
