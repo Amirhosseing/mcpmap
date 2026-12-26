@@ -5,7 +5,7 @@ NAME="mcpmap"
 PKG="./cmd/mcpmap"
 VERSION_PKG="github.com/Amirhosseing/mcpmap/internal/version"
 
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.5.1}"
 VERSION="${VERSION#v}"
 COMMIT="${COMMIT:-unknown}"
 COMMIT="${COMMIT:0:7}"
