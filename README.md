@@ -42,6 +42,7 @@ status: OK
 - [docs/SAFETY.md](docs/SAFETY.md): non-negotiable safety properties, imports, scheduled diffs/webhooks, prohibited uses.
 - [docs/audit-log.md](docs/audit-log.md): hash-chained audit log schema, `audit verify`, workspace/CI notes.
 - [docs/workspace.md](docs/workspace.md): multi-engagement workspace layout and commands.
+- [docs/comparison.md](docs/comparison.md) and [docs/benchmark.md](docs/benchmark.md): scope comparison and reproducible synthetic evidence.
 - [schemas/README.md](schemas/README.md) and [schemas/mcpmap.inventory.v1.schema.json](schemas/mcpmap.inventory.v1.schema.json): inventory JSON Schema (additive v0.6 fields included).
 - [action.yml](action.yml) and [.github/workflows/scheduled-diff.yml](.github/workflows/scheduled-diff.yml): scheduled baseline diff action and example workflow.
 - [CHANGELOG.md](CHANGELOG.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
