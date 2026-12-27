@@ -1,7 +1,7 @@
 # Singleton manifest refreshed by scripts/update_packaging.py from the release
 # checksums.txt. Submission to winget-pkgs is manual (wingetcreate submit).
 PackageIdentifier: Amirhosseing.MCPMap
-PackageVersion: 0.5.1
+PackageVersion: 0.6.0
 PackageLocale: en-US
 Publisher: Amirhosseing
 PublisherUrl: https://github.com/Amirhosseing
@@ -30,11 +30,11 @@ ReleaseNotesUrl: https://github.com/Amirhosseing/mcpmap/releases/latest
 Installers:
   - Architecture: x64
     InstallerType: zip
-    InstallerUrl: https://github.com/Amirhosseing/mcpmap/releases/download/v0.5.1/mcpmap_0.5.1_windows_amd64.zip
-    InstallerSha256: b2b37a5889f09ed865ade258fa9e7ec76b04db7c08d9da143e3f72f5dffb495b
+    InstallerUrl: https://github.com/Amirhosseing/mcpmap/releases/download/v0.6.0/mcpmap_0.6.0_windows_amd64.zip
+    InstallerSha256: c5bd121189fc4299faa24ec422a3dd4dfefc63ef75d95815c9444169c779e188
     NestedInstallerType: portable
     NestedInstallerFiles:
-      - RelativeFilePath: mcpmap_0.5.1_windows_amd64/mcpmap.exe
+      - RelativeFilePath: mcpmap_0.6.0_windows_amd64/mcpmap.exe
         PortableCommandAlias: mcpmap
 ManifestType: singleton
 ManifestVersion: 1.6.0
