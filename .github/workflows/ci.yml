@@ -30,7 +30,18 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Unit and CLI tests (local servers / fixtures only)
-        run: go test ./...
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -count=1 ./... 2>&1 | tee test-output-${{ matrix.os }}.log
+      - name: Upload test output on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-output-${{ matrix.os }}
+          path: test-output-${{ matrix.os }}.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Offline doctor self-test (10/10 rules, no public network)
         run: go run ./cmd/mcpmap doctor
 

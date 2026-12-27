@@ -1293,7 +1293,8 @@ passive:
   ct_source: fixture
 `, name, domain, cidr)
 		scopePath = writeTestFile(t, sub, "scope.yaml", sc)
-		fx := writeTestFile(t, sub, "fixture.json", fmt.Sprintf(`{"certificates":[{"domain":"%s"}],"resolved":{"%s":["%s"]}}`, endpoint, endpoint, strings.Split(cidr, "/")[0]+".10"))
+		baseIP := strings.TrimSuffix(strings.Split(cidr, "/")[0], ".0") + ".10"
+		fx := writeTestFile(t, sub, "fixture.json", fmt.Sprintf(`{"certificates":[{"domain":"%s"}],"resolved":{"%s":["%s"]}}`, endpoint, endpoint, baseIP))
 		invPath = filepath.Join(sub, "inventory.json")
 		code, _, errOut := runCLI(t, "plan", "--scope", scopePath, "--passive-fixture", fx, "--out", "json", "--fail-on", "none", "--save-inventory", invPath, "--now", "2026-12-27T00:00:00Z")
 		if code != 0 {
