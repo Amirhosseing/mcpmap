@@ -105,6 +105,76 @@ func TestA2ADiffAndKindChange(t *testing.T) {
 	}
 }
 
+func TestNormalizeSourcesAndTLSChainRoundTrip(t *testing.T) {
+	valid := true
+	inv := Inventory{
+		Schema:  Schema,
+		Sources: []string{"import:shodan", "passive:fixture", "import:shodan", " "},
+		Assets: []Asset{{
+			URL: "https://mcp.example.test/mcp", Host: "mcp.example.test", Scheme: "https", Port: 443, Path: "/mcp",
+			Kind: KindMCP, State: StateReachable, Source: "censys+shodan", Sources: []string{"shodan", "extra"},
+			TLS: &TLSInfo{
+				Version: "TLS 1.3", HostnameValid: true, DaysUntilExpiry: 100, LeafKeyType: "RSA", LeafKeyBits: 1024, LeafSignature: "SHA1-RSA",
+				Chain: []TLSCertInfo{
+					{Index: 0, Subject: "CN=mcp.example.test", Issuer: "CN=Inter", NotBefore: "2026-01-01T00:00:00Z", NotAfter: "2027-01-01T00:00:00Z", KeyType: "RSA", KeyBits: 1024, SignatureAlgo: "SHA1-RSA", SHA256: strings.Repeat("ab", 32), IsCA: false, SelfSigned: false, SignedByNext: &valid, DaysUntilExpiry: 100},
+					{Index: 1, Subject: "CN=Inter", Issuer: "CN=Root", NotBefore: "2026-01-01T00:00:00Z", NotAfter: "2027-01-01T00:00:00Z", KeyType: "RSA", KeyBits: 2048, SignatureAlgo: "SHA256-RSA", SHA256: strings.Repeat("cd", 32), IsCA: true, SelfSigned: false, DaysUntilExpiry: 100},
+				},
+				ChainValid: &valid, ChainOrderOK: &valid, ChainVerifiedBy: "not_trusted",
+				Issues: []string{"weak_key", "weak_key", "missing_intermediate"},
+			},
+		}},
+	}
+	inv.Normalize()
+	if got := strings.Join(inv.Sources, ","); got != "import:shodan,passive:fixture" {
+		t.Errorf("inventory sources = %q", got)
+	}
+	a := inv.Assets[0]
+	if got := strings.Join(a.Sources, ","); got != "censys,extra,shodan" {
+		t.Errorf("asset sources = %q", got)
+	}
+	// Issues are sorted in canonical order and deduplicated.
+	if got := strings.Join(a.TLS.Issues, ","); got != "missing_intermediate,weak_key" {
+		t.Errorf("tls issues = %q", got)
+	}
+	p := filepath.Join(t.TempDir(), "inv.json")
+	if err := Save(inv, p); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(p)
+	if err != nil {
+		t.Fatalf("strict load of v0.6 inventory: %v", err)
+	}
+	if len(loaded.Assets[0].TLS.Chain) != 2 || loaded.Assets[0].TLS.Chain[1].Subject != "CN=Inter" || loaded.Assets[0].TLS.ChainValid == nil || !*loaded.Assets[0].TLS.ChainValid {
+		t.Errorf("TLS chain not preserved: %+v", loaded.Assets[0].TLS)
+	}
+	if loaded.Assets[0].TLS.Chain[0].SignedByNext == nil || !*loaded.Assets[0].TLS.Chain[0].SignedByNext {
+		t.Errorf("SignedByNext not preserved")
+	}
+	if strings.Join(loaded.Sources, ",") != "import:shodan,passive:fixture" {
+		t.Errorf("loaded sources = %v", loaded.Sources)
+	}
+	// MergeAssetSources records extra evidence without overwriting the primary source.
+	asset := Asset{Source: "censys+shodan"}
+	MergeAssetSources(&asset, "explicit")
+	if asset.Source != "censys+shodan" || strings.Join(asset.Sources, ",") != "censys,explicit,shodan" {
+		t.Errorf("MergeAssetSources = %q / %v", asset.Source, asset.Sources)
+	}
+	// WeakPublicKey / WeakSignatureAlgorithm helper boundaries.
+	for _, tc := range []struct {
+		kt   string
+		bits int
+		want bool
+	}{
+		{"RSA", 1024, true}, {"RSA", 2047, true}, {"RSA", 2048, false}, {"RSA", 4096, false},
+		{"ECDSA", 224, true}, {"ECDSA", 256, false}, {"ECDSA", 384, false}, {"Ed25519", 256, false},
+		{"DSA", 2048, true}, {"unknown", 4096, true},
+	} {
+		if got := WeakPublicKey(tc.kt, tc.bits); got != tc.want {
+			t.Errorf("WeakPublicKey(%s,%d) = %v, want %v", tc.kt, tc.bits, got, tc.want)
+		}
+	}
+}
+
 func TestNormalizeHeadersAndIPs(t *testing.T) {
 	a := Asset{URL: "https://x.test/mcp", Host: "x.test", Scheme: "https", Port: 443, Path: "/mcp", Kind: KindUnknown, State: StateCandidate, IPs: []string{"b", "a", "a", " "}, Headers: map[string]string{"Server": "x", "Empty": ""}}
 	inv := Inventory{Assets: []Asset{a}}

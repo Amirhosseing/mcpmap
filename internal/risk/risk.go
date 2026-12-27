@@ -5,6 +5,7 @@ package risk
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -86,6 +87,18 @@ var rules = []Rule{
 		Description:    "The MCP tools list, A2A skills, or authentication state changed between the baseline and current inventory. New tools or removed authentication can indicate a rug-pull or unsafe deployment.",
 		Recommendation: "Review the exact changes, compare against approved change records, require authentication for all MCP/A2A surfaces, and re-baseline only after approval.",
 		Tags:           []string{"inventory", "diff", "rug-pull"},
+	},
+	{
+		ID: "ASM-009", Title: "Weak TLS key or signature algorithm in certificate chain", Severity: "medium",
+		Description:    "A certificate presented by the endpoint uses a weak public key (RSA shorter than 2048 bits, ECDSA shorter than 256 bits, or DSA) or a weak signature algorithm (MD2, MD5 or SHA-1). Reported for the leaf and for any presented chain certificate.",
+		Recommendation: "Re-issue the certificate and any weak intermediates/root with at least RSA 2048 (prefer RSA 3072/4096 or ECDSA P-256/P-384) and a SHA-256 or stronger signature algorithm; remove SHA-1/MD5 certificates from the chain.",
+		Tags:           []string{"tls", "certificate", "cryptography"},
+	},
+	{
+		ID: "ASM-010", Title: "Certificate expiring soon or hostname mismatch", Severity: "medium",
+		Description:    "The endpoint's leaf certificate expires within 30 days (or a presented chain certificate expires within 30 days), is not yet valid, does not match the scanned hostname, or has a broken/incomplete presented chain. Expired certificates are reported under ASM-005.",
+		Recommendation: "Install a valid certificate from a trusted CA for the exact hostname, send the full intermediate chain, and automate renewal with at least 30 days of headroom.",
+		Tags:           []string{"tls", "certificate", "availability"},
 	},
 }
 
@@ -227,9 +240,20 @@ func Analyze(inv inventory.Inventory, baseline *inventory.Inventory) []Finding {
 				issues = append(issues, "certificate is self-signed")
 			}
 			if len(issues) > 0 {
+				evidence := strings.Join(issues, "; ") + "; issuer: " + a.TLS.Issuer + "; sha256: " + short(a.TLS.SHA256)
+				if extra := tlsChainSummary(a.TLS); extra != "" {
+					evidence += "; " + extra
+				}
 				findings = append(findings, newFinding("ASM-005", sev, a,
-					"TLS certificate issue on "+a.Host,
-					strings.Join(issues, "; ")+"; issuer: "+a.TLS.Issuer+"; sha256: "+short(a.TLS.SHA256)))
+					"TLS certificate issue on "+a.Host, evidence))
+			}
+			if weak, evidence := weakTLSKeyOrSignature(a.TLS); weak {
+				findings = append(findings, newFinding("ASM-009", "medium", a,
+					"Weak TLS key or signature algorithm on "+a.Host, evidence))
+			}
+			if lifecycle, sev10, evidence := tlsLifecycleAndChainIssues(a.TLS, a.Host); lifecycle {
+				findings = append(findings, newFinding("ASM-010", sev10, a,
+					"Certificate expiring soon, mismatched or chain issue on "+a.Host, evidence))
 			}
 		}
 		if a.OAuth != nil && a.OAuth.RegistrationEndpoint != "" {
@@ -293,6 +317,170 @@ func bumpSeverity(cur, min string) string {
 		return min
 	}
 	return cur
+}
+
+// weakSignatureName reports whether a signature algorithm name (as produced by
+// x509.SignatureAlgorithm.String(), for example "SHA1-RSA" or "ECDSA-SHA1")
+// relies on MD2, MD5 or SHA-1.
+func weakSignatureName(name string) bool {
+	n := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(name), "_", "-"))
+	if n == "" {
+		return false
+	}
+	for _, weak := range []string{"MD2", "MD5", "SHA1", "SHA-1"} {
+		if strings.Contains(n, weak) {
+			return true
+		}
+	}
+	return false
+}
+
+func tlsChainSummary(info *inventory.TLSInfo) string {
+	var parts []string
+	if info.LeafKeyType != "" {
+		parts = append(parts, fmt.Sprintf("leaf_key=%s-%d", info.LeafKeyType, info.LeafKeyBits))
+	}
+	if info.LeafSignature != "" {
+		parts = append(parts, "leaf_sig="+info.LeafSignature)
+	}
+	if len(info.Chain) > 0 {
+		parts = append(parts, fmt.Sprintf("chain_length=%d", len(info.Chain)))
+	}
+	if info.ChainValid != nil {
+		parts = append(parts, fmt.Sprintf("chain_valid=%t", *info.ChainValid))
+	}
+	if info.ChainOrderOK != nil {
+		parts = append(parts, fmt.Sprintf("chain_order_ok=%t", *info.ChainOrderOK))
+	}
+	if info.ChainVerifiedBy != "" {
+		parts = append(parts, "chain_verified_by="+info.ChainVerifiedBy)
+	}
+	if len(info.Issues) > 0 {
+		parts = append(parts, "issues="+strings.Join(info.Issues, ","))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// weakTLSKeyOrSignature implements ASM-009 over leaf and presented chain
+// certificates.
+func weakTLSKeyOrSignature(info *inventory.TLSInfo) (bool, string) {
+	if info == nil {
+		return false, ""
+	}
+	var parts []string
+	if info.LeafKeyType != "" && inventory.WeakPublicKey(info.LeafKeyType, info.LeafKeyBits) {
+		parts = append(parts, fmt.Sprintf("leaf public key %s %d bits is below the minimum (%s)", info.LeafKeyType, info.LeafKeyBits, keyMinimum(info.LeafKeyType)))
+	}
+	if weakSignatureName(info.LeafSignature) {
+		parts = append(parts, "leaf signature algorithm "+info.LeafSignature+" is weak (MD2/MD5/SHA-1)")
+	}
+	for i, c := range info.Chain {
+		if i == 0 {
+			continue // leaf already covered by the leaf fields (and chain[0] mirrors them)
+		}
+		if c.KeyWeak {
+			parts = append(parts, fmt.Sprintf("chain[%d] %s public key %s %d bits is weak", i, c.Subject, c.KeyType, c.KeyBits))
+		}
+		if c.SignatureWeak || weakSignatureName(c.SignatureAlgo) {
+			parts = append(parts, fmt.Sprintf("chain[%d] %s signature algorithm %s is weak", i, c.Subject, c.SignatureAlgo))
+		}
+	}
+	if len(parts) == 0 {
+		return false, ""
+	}
+	evidence := strings.Join(parts, "; ")
+	if len(info.Chain) > 0 {
+		evidence += "; " + tlsChainSummary(info)
+	}
+	return true, evidence
+}
+
+func keyMinimum(keyType string) string {
+	switch keyType {
+	case "RSA":
+		return "RSA >= 2048 bits"
+	case "ECDSA":
+		return "ECDSA >= 256 bits"
+	default:
+		return "RSA >= 2048 or ECDSA >= 256 bits"
+	}
+}
+
+// tlsLifecycleAndChainIssues implements ASM-010: leaf expiring soon, not yet
+// valid, hostname mismatch, chain certificates expiring/expired/not yet valid,
+// and a broken, incomplete or out-of-order presented chain.
+func tlsLifecycleAndChainIssues(info *inventory.TLSInfo, host string) (bool, string, string) {
+	if info == nil {
+		return false, "", ""
+	}
+	var parts []string
+	sev := "medium"
+	high := false
+	if !info.Expired && info.DaysUntilExpiry <= 30 {
+		// An expired leaf is reported under ASM-005 (high); ASM-010 still
+		// reports chain and hostname issues below.
+		parts = append(parts, fmt.Sprintf("leaf certificate expires within 30 days (%s, %d days)", info.NotAfter, info.DaysUntilExpiry))
+	}
+	for _, issue := range info.Issues {
+		switch issue {
+		case inventory.TLSIssueNotYetValid:
+			parts = append(parts, "leaf certificate is not yet valid (not_before "+info.NotBefore+")")
+		case inventory.TLSIssueMissingIntermediate:
+			parts = append(parts, "presented chain is missing an intermediate certificate")
+			high = true
+		case inventory.TLSIssueChainOrder:
+			parts = append(parts, "presented chain is out of order")
+			high = true
+		case "chain_invalid":
+			parts = append(parts, "presented chain is invalid (signature, CA constraints or validity of an intermediate)")
+			high = true
+		case "chain_expired":
+			parts = append(parts, "a presented chain certificate is expired")
+			high = true
+		case "chain_not_yet_valid":
+			parts = append(parts, "a presented chain certificate is not yet valid")
+			high = true
+		}
+	}
+	if !info.HostnameValid {
+		parts = append(parts, "certificate does not match hostname "+host)
+	}
+	for i, c := range info.Chain {
+		if i == 0 {
+			continue
+		}
+		switch {
+		case c.Expired:
+			parts = append(parts, fmt.Sprintf("chain[%d] %s expired on %s", i, c.Subject, c.NotAfter))
+			high = true
+		case c.NotYetValid:
+			parts = append(parts, fmt.Sprintf("chain[%d] %s is not yet valid (not_before %s)", i, c.Subject, c.NotBefore))
+			high = true
+		case c.NotAfter != "" && c.DaysUntilExpiry <= 30:
+			parts = append(parts, fmt.Sprintf("chain[%d] %s expires within 30 days (%s)", i, c.Subject, c.NotAfter))
+		}
+		if c.OrderIssue != "" && !strings.Contains(c.OrderIssue, "invalid") {
+			parts = append(parts, fmt.Sprintf("chain[%d] order: %s", i, c.OrderIssue))
+		}
+	}
+	if info.ChainValid != nil && !*info.ChainValid {
+		high = true
+		if len(parts) == 0 || !strings.Contains(strings.Join(parts, "; "), "chain") {
+			parts = append(parts, "presented chain does not validate (chain_valid=false)")
+		}
+	}
+	if len(parts) == 0 {
+		return false, "", ""
+	}
+	if high {
+		sev = "high"
+	}
+	evidence := strings.Join(parts, "; ")
+	if extra := tlsChainSummary(info); extra != "" {
+		evidence += "; " + extra
+	}
+	evidence += "; issuer: " + info.Issuer + "; sha256: " + short(info.SHA256)
+	return true, sev, evidence
 }
 
 func toolNames(tools []inventory.Tool) []string {

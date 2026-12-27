@@ -1,6 +1,6 @@
 # Findings reference
 
-MCPMap evaluates 8 risk rules (`ASM-001` … `ASM-008`) over the completed inventory and optional baseline diff. Findings are sorted by severity (critical → high → medium → low), rule ID, then asset URL. IDs are `ASM-00N-<8 hex>` derived from rule ID + asset URL.
+MCPMap evaluates 10 risk rules (`ASM-001` … `ASM-010`) over the completed inventory and optional baseline diff. Findings are sorted by severity (critical → high → medium → low), rule ID, then asset URL. IDs are `ASM-00N-<8 hex>` derived from rule ID + asset URL.
 
 Every finding includes: `id`, `rule_id`, `title`, `severity`, `asset_id`, `url`, `host`, `summary`, `evidence`, `recommendation`, `tags`. See `mcpmap detections --json` for machine-readable rule metadata.
 
@@ -38,13 +38,13 @@ Every finding includes: `id`, `rule_id`, `title`, `severity`, `asset_id`, `url`,
 ## ASM-005 — TLS certificate issue on AI endpoint
 
 - **Severity:** high for expired; medium for expiring within 30 days or hostname mismatch; low for self-signed only.
-- **Trigger:** reachable HTTPS asset with any TLS issue observed from the leaf certificate/connection:
+- **Trigger:** reachable HTTPS asset with any leaf-certificate issue observed from the connection:
   - `expired: true`
-  - `days_until_expiry <= 30`
+  - `days_until_expiry <= 30` (and not expired)
   - `hostname_valid: false` (leaf SAN does not match the probed host)
   - `self_signed: true` (raw subject equals raw issuer)
-- **Evidence:** issues, NotAfter, issuer, first 16 hex chars of SHA-256 fingerprint.
-- **Limits:** certificate chain trust is not validated (TLS verification is intentionally disabled for observation); the finding covers expiry, name mismatch and self-signed status only. An expired self-signed cert is reported high.
+- **Evidence:** issues, NotAfter, issuer, first 16 hex chars of SHA-256 fingerprint. Since v0.6.0, when present it also includes `leaf_key`, `leaf_sig`, `chain_length`, `chain_valid`, `chain_order_ok`, `chain_verified_by` and `issues`.
+- **Limits:** the finding covers leaf expiry, name mismatch and self-signed status. Chain trust is described by `chain_valid`/`chain_verified_by` and reported by ASM-010 (incomplete/out-of-order/invalid chains) and ASM-009 (weak keys/signatures); see [tls-analysis.md](tls-analysis.md). An expired self-signed cert is reported high.
 - **Next:** install a valid CA-signed certificate for the exact hostname, automate renewal, remove self-signed certificates from external endpoints.
 
 ## ASM-006 — OAuth dynamic client registration advertised
@@ -70,13 +70,35 @@ Every finding includes: `id`, `rule_id`, `title`, `severity`, `asset_id`, `url`,
 - **False positives:** approved deployments also add tools; confirm against change records.
 - **Next:** review exact changes, compare against approved change records, require auth, re-baseline only after approval.
 
+## ASM-009 — Weak TLS key or signature algorithm in certificate chain
+
+- **Severity:** medium.
+- **Trigger:** reachable HTTPS asset whose TLS observation has a leaf key below the minimum (RSA < 2048 bits, ECDSA < 256 bits, DSA or unknown key type), a leaf signature algorithm using MD2/MD5/SHA-1 (`leaf_signature_algorithm`), or any presented non-leaf `tls.chain[]` entry with `key_weak: true` or `signature_weak: true` (or a SHA-1/MD5 signature algorithm name).
+- **Evidence:** which key/signature is weak (for example `leaf public key RSA 1024 bits is below the minimum (RSA >= 2048 bits)`, `leaf signature algorithm SHA1-RSA is weak`, `chain[1] CN=Legacy Intermediate public key RSA 1024 bits is weak`), followed by the chain summary.
+- **False positives/limits:** strength thresholds are fixed (RSA 2048, ECDSA 256); Ed25519 is never weak. The algorithm checked on a certificate is the one its issuer used to sign it. Only the first 12 presented certificates are evaluated.
+- **Next:** re-issue the leaf and any weak intermediate/root with RSA ≥ 2048 (prefer RSA 3072/4096 or ECDSA P-256/P-384) and SHA-256 or stronger signatures; remove SHA-1/MD5 certificates from the chain.
+
+## ASM-010 — Certificate expiring soon or hostname mismatch
+
+- **Severity:** medium; **high** when the presented chain is incomplete (`missing_intermediate`), out of order (`chain_order`), invalid (`chain_invalid`), or an intermediate is expired / not yet valid (`chain_expired`, `chain_not_yet_valid`).
+- **Trigger:** reachable HTTPS asset with any of:
+  - leaf not expired and `days_until_expiry <= 30`, or leaf `not_yet_valid`;
+  - `hostname_valid: false`;
+  - a presented non-leaf `tls.chain[]` certificate expiring within 30 days, expired or not yet valid;
+  - `tls.issues` containing `missing_intermediate`, `chain_order`, `chain_invalid`, `chain_expired` or `chain_not_yet_valid`;
+  - `chain_valid: false` (reported even for imported inventories without the issue tokens).
+- **Not triggered by:** an expired leaf alone — that is `ASM-005` (high). `ASM-010` still reports hostname/chain problems on such an asset.
+- **Evidence:** the specific conditions (for example `leaf certificate expires within 30 days (...)`, `presented chain is missing an intermediate certificate`, `chain[1] CN=Short Intermediate expires within 30 days (...)`, `certificate does not match hostname mcp.example.test`), followed by the chain summary, issuer and SHA-256 prefix.
+- **False positives/limits:** `missing_intermediate` is emitted when a chain does not connect to a self-signed root and does not verify against the **scanning host's** system trust store, so private CAs, private roots that are not presented, and minimal container CA bundles produce it. It is not proof of misconfiguration beyond what was presented. See [tls-analysis.md](tls-analysis.md).
+- **Next:** install a certificate from a trusted CA for the exact hostname, send the full intermediate chain, automate renewal with at least 30 days of headroom.
+
 ## Baseline diff details
 
 `inventory.DiffInventories` compares assets by URL and reports:
 
 - Added / removed URLs.
-- Changed: `kind`, `state`, `status`, MCP presence/tools/auth/server+protocol version, A2A presence/skills/security scheme count/version, OAuth presence/registration endpoint, TLS certificate SHA-256.
-- Only changes containing tool/skill/auth changes produce `ASM-008`; other diffs appear in the report `diff` section and `mcpmap diff` output.
+- Changed: `kind`, `state`, `status`, MCP presence/tools/auth/server+protocol version, A2A presence/skills/security scheme count/version, OAuth presence/registration endpoint, TLS certificate SHA-256 (leaf; a chain change implies a leaf change).
+- Only changes containing tool/skill/auth changes produce `ASM-008`; other diffs appear in the report `diff` section and `mcpmap diff` output. New TLS chain/key/lifecycle observations produce `ASM-005`/`ASM-009`/`ASM-010` on the current inventory, not `ASM-008`.
 
 ## Thresholds
 

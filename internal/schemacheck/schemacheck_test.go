@@ -133,6 +133,90 @@ func TestInventorySchemaRejectsUnknownFields(t *testing.T) {
 	}
 }
 
+// TestInventorySchemaAdditiveV06Fields validates the additive v0.6 fields
+// (sources, tls.chain[], tls.chain_valid, tls.issues[]) and that the schema
+// still rejects malformed values and unknown properties.
+func TestInventorySchemaAdditiveV06Fields(t *testing.T) {
+	root := repoRoot(t)
+	schema := mustRead(t, filepath.Join(root, "schemas", "mcpmap.inventory.v1.schema.json"))
+	sha := strings.Repeat("ab", 32)
+	valid := `{
+	  "schema": "mcpmap.inventory/v1",
+	  "generated_at": "2026-12-27T00:00:00Z",
+	  "engagement": "T",
+	  "sources": ["passive:fixture", "import:shodan", "import:censys"],
+	  "assets": [{
+	    "id": "asset:0123456789ab",
+	    "url": "https://mcp.example.test/mcp",
+	    "host": "mcp.example.test",
+	    "scheme": "https",
+	    "port": 443,
+	    "path": "/mcp",
+	    "kind": "mcp",
+	    "state": "reachable",
+	    "status": 401,
+	    "source": "censys+shodan",
+	    "sources": ["censys", "shodan"],
+	    "tls": {
+	      "version": "TLS 1.3",
+	      "cipher": "TLS_AES_128_GCM_SHA256",
+	      "subject": "CN=mcp.example.test",
+	      "issuer": "CN=Legacy Intermediate",
+	      "dns_names": ["mcp.example.test"],
+	      "not_before": "2026-12-26T00:00:00Z",
+	      "not_after": "2027-12-27T00:00:00Z",
+	      "sha256": "` + sha + `",
+	      "self_signed": false,
+	      "expired": false,
+	      "hostname_valid": true,
+	      "days_until_expiry": 365,
+	      "leaf_key_type": "RSA",
+	      "leaf_key_bits": 1024,
+	      "leaf_signature_algorithm": "SHA1-RSA",
+	      "chain": [
+	        {"index": 0, "subject": "CN=mcp.example.test", "issuer": "CN=Legacy Intermediate", "dns_names": ["mcp.example.test"], "ip_addresses": ["203.0.113.10"], "not_before": "2026-12-26T00:00:00Z", "not_after": "2027-12-27T00:00:00Z", "key_type": "RSA", "key_bits": 1024, "signature_algorithm": "SHA1-RSA", "sha256": "` + sha + `", "is_ca": false, "self_signed": false, "signed_by_next": true, "issuer_of_next": false, "key_weak": true, "signature_weak": true, "days_until_expiry": 365},
+	        {"index": 1, "subject": "CN=Legacy Intermediate", "issuer": "CN=Test Root", "not_before": "2026-12-26T00:00:00Z", "not_after": "2027-12-27T00:00:00Z", "key_type": "RSA", "key_bits": 2048, "signature_algorithm": "SHA256-RSA", "sha256": "` + sha + `", "is_ca": true, "self_signed": false, "expired": false, "not_yet_valid": false, "days_until_expiry": 365}
+	      ],
+	      "chain_valid": false,
+	      "chain_order_ok": true,
+	      "chain_verified_by": "not_trusted",
+	      "issues": ["missing_intermediate", "weak_key", "weak_signature"]
+	    }
+	  }]
+	}`
+	if err := ValidateBytes(schema, []byte(valid)); err != nil {
+		t.Fatalf("valid v0.6 inventory rejected: %v", err)
+	}
+	// Optional additive fields may be absent (older inventories remain valid).
+	legacy := `{"schema":"mcpmap.inventory/v1","assets":[{"id":"asset:0123456789ab","url":"https://x.test/mcp","host":"x.test","scheme":"https","kind":"mcp","state":"reachable","tls":{"hostname_valid":true,"days_until_expiry":10}}]}`
+	if err := ValidateBytes(schema, []byte(legacy)); err != nil {
+		t.Fatalf("legacy inventory rejected: %v", err)
+	}
+	invalid := []struct {
+		name, doc, want string
+	}{
+		{"bad sources type", `{"schema":"mcpmap.inventory/v1","sources":"shodan","assets":[]}`, "sources"},
+		{"bad asset sources", `{"schema":"mcpmap.inventory/v1","assets":[{"id":"asset:0123456789ab","url":"https://x.test/mcp","host":"x.test","scheme":"https","kind":"mcp","state":"reachable","sources":[1]}]}`, "sources"},
+		{"unknown tls field", `{"schema":"mcpmap.inventory/v1","assets":[{"id":"asset:0123456789ab","url":"https://x.test/mcp","host":"x.test","scheme":"https","kind":"mcp","state":"reachable","tls":{"hostname_valid":true,"days_until_expiry":1,"bogus":true}}]}`, "bogus"},
+		{"bad chain cert sha", `{"schema":"mcpmap.inventory/v1","assets":[{"id":"asset:0123456789ab","url":"https://x.test/mcp","host":"x.test","scheme":"https","kind":"mcp","state":"reachable","tls":{"hostname_valid":true,"days_until_expiry":1,"chain":[{"index":0,"subject":"CN=x","issuer":"CN=x","not_before":"a","not_after":"b","sha256":"not-hex","is_ca":false,"self_signed":true,"days_until_expiry":1}]}}]}`, "pattern"},
+		{"chain cert missing required", `{"schema":"mcpmap.inventory/v1","assets":[{"id":"asset:0123456789ab","url":"https://x.test/mcp","host":"x.test","scheme":"https","kind":"mcp","state":"reachable","tls":{"hostname_valid":true,"days_until_expiry":1,"chain":[{"index":0,"subject":"CN=x"}]}}]}`, "missing required property"},
+		{"chain cert unknown field", `{"schema":"mcpmap.inventory/v1","assets":[{"id":"asset:0123456789ab","url":"https://x.test/mcp","host":"x.test","scheme":"https","kind":"mcp","state":"reachable","tls":{"hostname_valid":true,"days_until_expiry":1,"chain":[{"index":0,"subject":"CN=x","issuer":"CN=x","not_before":"a","not_after":"b","sha256":"` + sha + `","is_ca":false,"self_signed":true,"days_until_expiry":1,"pem":"x"}]}}]}`, "pem"},
+		{"chain cert negative index", `{"schema":"mcpmap.inventory/v1","assets":[{"id":"asset:0123456789ab","url":"https://x.test/mcp","host":"x.test","scheme":"https","kind":"mcp","state":"reachable","tls":{"hostname_valid":true,"days_until_expiry":1,"chain":[{"index":-1,"subject":"CN=x","issuer":"CN=x","not_before":"a","not_after":"b","sha256":"` + sha + `","is_ca":false,"self_signed":true,"days_until_expiry":1}]}}]}`, "minimum"},
+		{"issues wrong type", `{"schema":"mcpmap.inventory/v1","assets":[{"id":"asset:0123456789ab","url":"https://x.test/mcp","host":"x.test","scheme":"https","kind":"mcp","state":"reachable","tls":{"hostname_valid":true,"days_until_expiry":1,"issues":"weak_key"}}]}`, "issues"},
+		{"chain_valid wrong type", `{"schema":"mcpmap.inventory/v1","assets":[{"id":"asset:0123456789ab","url":"https://x.test/mcp","host":"x.test","scheme":"https","kind":"mcp","state":"reachable","tls":{"hostname_valid":true,"days_until_expiry":1,"chain_valid":"yes"}}]}`, "chain_valid"},
+	}
+	for _, tc := range invalid {
+		err := ValidateBytes(schema, []byte(tc.doc))
+		if err == nil {
+			t.Errorf("%s: expected validation error", tc.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want substring %q", tc.name, err, tc.want)
+		}
+	}
+}
+
 func mustRead(t *testing.T, path string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(path)

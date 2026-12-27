@@ -2,16 +2,49 @@
 
 All notable changes to MCPMap are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-27
+
+### Added
+
+- **Richer TLS chain analysis** (active probes only; read-only, still behind the double opt-in): the prober now parses the full presented certificate chain (at most 12 certificates, wire order, leaf at index 0) into additive inventory fields `tls.chain[]` (subject, issuer, DNS/IP SANs, validity, key type/bits, signature algorithm, SHA-256 fingerprint, `is_ca`, `self_signed`, `expired`/`not_yet_valid`, `key_weak`/`signature_weak`, `signed_by_next`, `issuer_of_next`, `order_issue`), `tls.leaf_key_type`, `tls.leaf_key_bits`, `tls.leaf_signature_algorithm`, `tls.chain_valid`, `tls.chain_order_ok`, `tls.chain_verified_by` and canonical `tls.issues[]` tokens (`expired`, `not_yet_valid`, `expiring_soon`, `hostname_mismatch`, `self_signed`, `weak_key`, `weak_signature`, `missing_intermediate`, `chain_order`, `chain_invalid`, `chain_expired`, `chain_not_yet_valid`). Raw DER is never stored; TLS verification stays disabled for observation. Documented in [docs/tls-analysis.md](docs/tls-analysis.md).
+- **New ASM rules `ASM-009` and `ASM-010`** (rule coverage is now 10/10 in `mcpmap doctor`, `detections`, README, tests and docs):
+  - `ASM-009` Weak TLS key or signature algorithm in certificate chain (medium): leaf key below RSA 2048 / ECDSA 256, DSA/unknown key, SHA-1/MD5 leaf signature, or any presented chain certificate with a weak key or signature.
+  - `ASM-010` Certificate expiring soon or hostname mismatch (medium; high for chain problems): leaf expiring ≤ 30 days, not yet valid, hostname mismatch, a chain certificate expiring/expired/not yet valid, or `missing_intermediate` / `chain_order` / `chain_invalid` / `chain_valid: false`. Expired leaves remain under `ASM-005` (high).
+  - `ASM-005` evidence now also includes leaf key/signature and chain summary fields when present.
+- **Bounded TTL CT cache** (`--ct-cache FILE`, `--ct-cache-ttl`, `--ct-cache-max` on `scan`/`plan`): JSON cache (`mcpmap.ct_cache/v1`) keyed by `(source, seed)`, default 512 entries (max 10,000), default TTL 24h. A live CT lookup checks the cache first (hit within TTL skips the third-party request); only names at or below the queried seed are stored; expired entries are pruned and oldest evicted on write; a corrupt, oversized (8 MiB) or unknown-schema cache is ignored with a warning. `--ct-cache` is written atomically.
+- **Offline CT import** (`--ct-json FILE` on `scan`/`plan`/`import`): merges `{"entries":[{"name":...,"issuer":...,"not_before":...,"not_after":...}]}` into passive candidate discovery (scope-filtered, no CT API call), and caches the imported names under their seeds in `--ct-cache` for reuse by later runs.
+- **Offline Shodan/Censys passive import**: new `mcpmap import --shodan FILE --censys FILE [--ct-json FILE] [--scope FILE] [--out text|json]` command, and `--shodan`/`--censys` flags on `scan`/`plan`. Reads local export files only (Shodan `matches[]` with `ip_str`/`port`/`hostnames`/`ssl.cert.names`/`http.path`; Censys `result.hits[]`/`hits[]`/`results[]` with `ip`/`name`/`services[].port`/`services[].tls.certificates.leaf.names`; arrays and JSON lines accepted). Every imported host is filtered through the scope, added as a `candidate` asset with `source` `shodan`/`censys`/`ct-import`, never resolved via DNS and never probed unless active mode is separately authorized. Exports are bounded (16 MiB, 20,000 records, 64 hostnames/record) and malformed documents fail closed.
+- **Additive `sources` fields in `mcpmap.inventory/v1`**: inventory-level `sources[]` (passive channels used, e.g. `passive:fixture`, `import:shodan`) and asset-level `sources[]` (all evidence labels; imports that dedupe with discovered/imported candidates keep every label). JSON Schema and `internal/schemacheck` tests updated; older inventories remain valid.
+- **Scheduled baseline diff GitHub Action** (`action.yml` + zero-dependency Node 20 runner `scripts/action/diff.mjs`): produces a fresh inventory with `mcpmap scan` inside an authorized scope file, compares it with a baseline inventory (`baseline-file` or the newest non-expired `mcpmap-baseline` artifact from the default branch) using `mcpmap diff --out json`, fails when `added > max-added` or `changed > max-changed`, writes a job summary and outputs, and optionally POSTs a Slack-compatible JSON summary to `webhook-url` with bounded retries and non-fatal warnings. `dry-run` reports the verdict but exits 0 and never posts. Default `mode: plan` sends zero target requests; `mode: active` only passes `--active` (mcpmap still requires `active_probing: true` in the scope). Without `binary` the action downloads the pinned release archive and verifies it against `checksums.txt`.
+- **Example workflow** `.github/workflows/scheduled-diff.yml` (weekly cron + `workflow_dispatch`) running the action against the repository's synthetic offline demo scope and uploading the `mcpmap-baseline` artifact.
+- **Action integration test** `scripts/action/test-action.py` (Python stdlib, loopback mock GitHub API + mock webhook + real binary; 9 scenario groups: no baseline, explicit baseline, threshold tolerance, artifact download, artifact download failure, dry-run, webhook 500 retries, `mode: active` with `active_probing: false` staying passive, error cases), run in CI's new `action-test` job.
+- **Multi-engagement workspace**: `mcpmap workspace init DIR`, `add DIR --name ENG --scope FILE [--inventory FILE] [--audit FILE] [--signing-key-ref REF] [--notes TEXT]`, `list DIR [--json]` (scope validity, `active_probing` flag, asset/reachable counts, audit-chain verification, inventory timestamp) and `diff DIR --from A --to B [--out ...] [--public-key] [--require-signature]` (reuses the inventory diff). Each engagement keeps its own copied scope, optional inventory (+ `.sig`), audit log and signing-key reference; index paths are confined to the workspace directory (traversal and symlink escapes rejected); no network traffic. Documented in [docs/workspace.md](docs/workspace.md).
+- **`--offline` flag** for `scan`/`plan` without a fixture: disables live CT and DNS calls so only seeds, explicit endpoints, imports and cached CT names are used.
+- **Synthetic import fixtures**: `examples/shodan-export.json`, `examples/censys-export.json`, `examples/ct-import.json`.
 
 ### Changed
 
 - **Distribution packaging**: added the Homebrew formula (`Formula/mcpmap.rb`), Scoop manifest (`bucket/mcpmap.json`), winget singleton manifest (`packaging/winget/Amirhosseing.MCPMap.yaml`, manual submission) and stdlib `scripts/update_packaging.py` (`--version`, `--checksums`, `--repo`, `--check`), plus a post-publish release-workflow step that commits refreshed manifests back to `main`. README now documents Homebrew, Scoop and `go install` installation.
+- Version bumped to `0.6.0` (`internal/version`, README examples, `scripts/build-release.sh` default).
+- `mcpmap doctor` self-test now also emits synthetic TLS observations for `ASM-009` (weak RSA-1024/SHA-1) and `ASM-010` (expiring certificate) and reports `rule coverage on self-test: 10/10` (8 assets, 11 findings, still 5 requests to local dummy servers).
+- `mcpmap plan --save-inventory` example (`schemas/examples/passive-plan-inventory.json`) regenerated with the additive `sources` fields; asset `source` now merges evidence labels (`ct+fixture`).
+- Discovery: candidate dedupe now merges sources/IPs instead of dropping later duplicates, and CT names returned for a seed are filtered to that seed (or its subdomains) before caching or use.
+- README documents the new commands/flags, TLS chain analysis, the scheduled diff action, workspace, additive schema fields and updated limits/roadmap; `docs/SAFETY.md`, `docs/scope.md`, `docs/findings.md`, `docs/audit-log.md`, `schemas/README.md`, `SECURITY.md`, `CONTRIBUTING.md` updated for v0.6.0; CI `doctor` step label updated to 10/10.
+- New internal packages: `internal/importer` (offline export parsers), `internal/workspace` (workspace index/status); new files `internal/discover/ctcache.go`, `internal/inventory/tls.go`, `internal/probe/tls.go`, `cmd/mcpmap/import.go`, `cmd/mcpmap/workspace.go`.
 
-### Planned
+### Fixed
 
-- CT cache, additional A2A registry seeds, richer TLS chain analysis.
-- Scheduled baseline diffs, opt-in Slack/webhook alerts, optional Shodan/Censys passive import and multi-engagement workspace.
+- Discovery: live CT names returned for a seed are now filtered to that seed or its subdomains before being cached or used, and a CT provider failure with imported/cached names available no longer discards them.
+- `mcpmap scan`/`plan` no longer lose secondary evidence labels when candidates from different sources (fixture, CT, imports, explicit endpoints) share a URL; all labels are recorded in `source`/`sources`.
+
+### Tests
+
+- Unit tests for the TLS chain analyzer using locally generated RSA/ECDSA certificates (complete chain with presented root, missing intermediate, out-of-order chain, weak key/signature on leaf and intermediate, expired/expiring/not-yet-valid/hostname mismatch, self-signed, chain cap, full TLS handshake through the prober).
+- Unit tests for `ASM-009`/`ASM-010` positive and benign cases and rule count (10); CLI end-to-end active scan against a local TLS server presenting a weak chain, validating the inventory against the published schema.
+- Unit tests for the CT cache (lookup/store/TTL, bounded eviction, persistence, corrupt/wrong-schema/oversized files, live mock `certspotter`/`crt.sh` hit/miss/expiry via a local rewrite transport) and CLI tests for `--ct-cache`/`--ct-json`/`--offline`.
+- Unit tests for Shodan/Censys/CT parsers (shapes, invalid documents, bounds) and CLI tests for `mcpmap import`, `plan --shodan/--censys`, scope filtering, dedupe `sources`, and schema validation.
+- Unit tests for the workspace (init/open/refusals, add/list/status, tampered audit detection, confinement and symlink escape, conventional inventory path) and CLI tests for `workspace init/add/list/diff` including signature enforcement.
+- `internal/schemacheck` tests for the additive v0.6 fields and rejection of malformed values/unknown properties; inventory round-trip tests for `sources` and TLS chain fields.
 
 ## [0.5.1] - 2026-12-26
 
@@ -119,7 +152,8 @@ Initial alpha release.
 - CT APIs are third-party and may rate-limit; fixture mode is deterministic/offline.
 - Heuristic findings; unauthenticated tools/list does not imply tools are callable.
 
-[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/Amirhosseing/mcpmap/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.6.0
 [0.5.1]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Amirhosseing/mcpmap/releases/tag/v0.4.0

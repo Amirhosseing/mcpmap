@@ -1,0 +1,30 @@
+{
+  "code": 200,
+  "result": {
+    "total": 3,
+    "hits": [
+      {
+        "ip": "203.0.113.10",
+        "name": "mcp.demo.test",
+        "services": [
+          {"port": 443, "service_name": "HTTPS", "tls": {"certificates": {"leaf": {"names": ["mcp.demo.test"]}}}}
+        ]
+      },
+      {
+        "ip": "203.0.113.20",
+        "name": "import-only.demo.test",
+        "services": [
+          {"port": 443, "service_name": "HTTPS", "tls": {"certificates": {"leaf": {"names": ["import-only.demo.test"]}}}},
+          {"port": 8443, "service_name": "HTTPS", "tls": {"certificates": {"leaf": {"names": ["import-only.demo.test"]}}}}
+        ]
+      },
+      {
+        "ip": "198.51.100.88",
+        "name": "out-of-scope.example",
+        "services": [
+          {"port": 443, "service_name": "HTTPS", "tls": null}
+        ]
+      }
+    ]
+  }
+}

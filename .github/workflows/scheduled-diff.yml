@@ -1,0 +1,88 @@
+name: scheduled-diff
+
+# Example scheduled baseline diff built on the MCPMap Baseline Diff action
+# (./action.yml). It runs on a weekly cron and on demand.
+#
+# By default this workflow exercises the action against the repository's own
+# SYNTHETIC offline demo scope (examples/plan-scope.yaml + examples/passive-fixture.json,
+# reserved demo.test domain): plan mode, zero target requests, deterministic
+# inventory, diffed against the previous run's mcpmap-baseline artifact.
+#
+# To use it for a real authorized engagement, keep the scope file (and optional
+# passive fixture) in a private repository or an encrypted secret, set
+# scope-file/passive-fixture below, and keep mode: plan until the candidate
+# inventory has been reviewed. mode: active only sends read-only probes when the
+# scope file itself also sets active_probing: true.
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Produce inventory + diff but never post the webhook and always exit 0"
+        type: boolean
+        default: false
+      mode:
+        description: "Scan mode passed to the action (plan = no target requests)"
+        type: choice
+        options: [plan, passive, active]
+        default: plan
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: scheduled-diff-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  baseline-diff:
+    name: scheduled baseline diff (offline demo scope)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Build mcpmap
+        run: go build -o bin/mcpmap ./cmd/mcpmap
+      - name: Run MCPMap baseline diff action
+        id: diff
+        uses: ./
+        with:
+          binary: bin/mcpmap
+          scope-file: examples/plan-scope.yaml
+          passive-fixture: examples/passive-fixture.json
+          mode: ${{ inputs.mode || 'plan' }}
+          offline: "true"
+          max-added: "0"
+          max-changed: "0"
+          dry-run: ${{ inputs.dry-run || 'false' }}
+          # Optional: set the MCPMAP_SLACK_WEBHOOK_URL repository secret to enable
+          # Slack-compatible notifications. Delivery failures are non-fatal.
+          webhook-url: ${{ secrets.MCPMAP_SLACK_WEBHOOK_URL }}
+          upload-baseline: "true"
+      - name: Upload diff artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mcpmap-scheduled-diff
+          if-no-files-found: ignore
+          retention-days: 30
+          path: |
+            mcpmap-inventory.json
+            mcpmap-diff.json
+            mcpmap-report.json
+      - name: Summary
+        if: always()
+        run: |
+          echo "### Scheduled baseline diff" >> "$GITHUB_STEP_SUMMARY"
+          echo "- mode: \`${{ steps.diff.outputs.mode }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- baseline used: ${{ steps.diff.outputs.baseline-used }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- assets: ${{ steps.diff.outputs.assets }}, added: ${{ steps.diff.outputs.added }}, removed: ${{ steps.diff.outputs.removed }}, changed: ${{ steps.diff.outputs.changed }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- would fail: ${{ steps.diff.outputs.would-fail }}, exit code: ${{ steps.diff.outputs.exit-code }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- webhook: ${{ steps.diff.outputs.webhook-status }}" >> "$GITHUB_STEP_SUMMARY"

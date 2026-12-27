@@ -30,27 +30,40 @@ go vet ./...
 go run ./cmd/mcpmap doctor
 ```
 
-The `doctor` self-test starts local dummy MCP/A2A/OAuth/TLS servers on loopback, exercises scope/prober/risk/diff and requires 8/8 rule coverage.
+The `doctor` self-test starts local dummy MCP/A2A/OAuth/TLS servers on loopback, exercises scope/prober/risk/diff and requires 10/10 rule coverage.
 
-`go test ./...` also validates the inventory JSON Schema (`schemas/mcpmap.inventory.v1.schema.json`) via `internal/schemacheck` and a fresh passive-fixture inventory produced by `cmd/mcpmap` tests. Release tooling lives in `scripts/` (`build-release.sh`, `make-sbom.py`); the SBOM generator is Python stdlib-only and should pass `python -X utf8 -m py_compile scripts/make-sbom.py`.
+`go test ./...` also validates the inventory JSON Schema (`schemas/mcpmap.inventory.v1.schema.json`) via `internal/schemacheck`, a fresh passive-fixture inventory produced by `cmd/mcpmap` tests, an imported inventory and an active-scan inventory with a TLS chain. Release tooling lives in `scripts/` (`build-release.sh`, `make-sbom.py`); the SBOM generator is Python stdlib-only and should pass `python -X utf8 -m py_compile scripts/make-sbom.py`.
+
+The baseline-diff GitHub Action runner lives in `scripts/action/diff.mjs` (Node 20+, zero npm dependencies). Its local integration test uses only loopback servers (mock GitHub API + mock webhook) and a locally built binary:
+
+```sh
+go build -o bin/mcpmap ./cmd/mcpmap
+python -X utf8 scripts/action/test-action.py bin/mcpmap
+```
+
+CI runs the same test in the `action-test` job. `python -X utf8 -m py_compile scripts/action/test-action.py` and `node --check scripts/action/diff.mjs` should pass.
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
-| `cmd/mcpmap/` | CLI, modes, exit codes |
+| `cmd/mcpmap/` | CLI, modes, exit codes (`import.go`, `workspace.go` for the v0.6 commands) |
 | `internal/scope/` | Authorization scope loading, validation and URL/domain/CIDR guards |
-| `internal/discover/` | Passive CT/DNS/fixture discovery and candidate generation |
-| `internal/probe/` | Rate limiter, audit JSONL, HTTP client, MCP/A2A/OAuth/TLS probes |
-| `internal/inventory/` | Inventory schema, normalization, baseline diff |
-| `internal/risk/` | ASM-001…ASM-008 rules |
+| `internal/discover/` | Passive CT/DNS/fixture discovery, bounded TTL CT cache (`ctcache.go`) and candidate generation |
+| `internal/importer/` | Offline Shodan/Censys/CT JSON export parsers (bounded, no network) |
+| `internal/probe/` | Rate limiter, audit JSONL, HTTP client, MCP/A2A/OAuth probes, TLS chain analysis (`tls.go`) |
+| `internal/inventory/` | Inventory schema, normalization, baseline diff, TLS helper types (`tls.go`) |
+| `internal/risk/` | ASM-001…ASM-010 rules |
+| `internal/workspace/` | Multi-engagement workspace index, confinement, status |
 | `internal/report/` | Text, JSON, Markdown, HTML reports |
 | `internal/schemacheck/` | Stdlib JSON Schema validator + published schema tests |
 | `internal/selftest/` | Offline doctor self-test |
 | `schemas/` | Published JSON Schema (`mcpmap.inventory.v1`) + deterministic example |
-| `scripts/` | Release archive builder and CycloneDX SBOM generator (`make-sbom.py`) |
-| `examples/` | Offline plan scope + passive fixture |
-| `.github/workflows/` | CI, release (SBOM + attest + cosign), CodeQL, Scorecard |
+| `action.yml` | Composite GitHub Action: scheduled baseline diff with optional Slack/webhook |
+| `scripts/` | Release archive builder, SBOM generator, packaging updater, `action/diff.mjs`, `action/test-action.py` |
+| `examples/` | Offline plan scope + passive fixture + synthetic `shodan-export.json`, `censys-export.json`, `ct-import.json` |
+| `docs/` | scope, safety, findings, tls-analysis, workspace, audit-log |
+| `.github/workflows/` | CI (incl. `action-test`), release (SBOM + attest + cosign), CodeQL, Scorecard, scheduled-diff |
 
 ## Adding a probe
 
@@ -77,6 +90,14 @@ The `doctor` self-test starts local dummy MCP/A2A/OAuth/TLS servers on loopback,
 - Add a test asserting **no requests** are sent in plan/passive mode or with an unauthorized/expired scope.
 - Add a test asserting out-of-scope redirects are blocked and out-of-scope candidates are never contacted.
 
+## Passive imports, CT cache, TLS chain, action and workspace
+
+- **Imports** (`internal/importer`): stay offline and bounded. Never add a Shodan/Censys/CT API client; new export shapes must be parsed from local files, size- and record-capped, validated with Go `encoding/json` only, and every host must pass `sc.HostAllowed` before it becomes a candidate. Imported records are `candidate` assets only and must never be resolved via DNS or probed in passive/plan mode.
+- **CT cache** (`internal/discover/ctcache.go`): keep it bounded (`--ct-cache-max`), TTL-limited, size-capped on read, atomic on write, and tolerant of corrupt files (warn and ignore, never fail the scan). Only names at or below the queried seed may be cached.
+- **TLS chain analysis** (`internal/probe/tls.go`, `internal/inventory/tls.go`): observational only — never enable TLS verification changes on the probe transport, never store raw DER, cap the parsed chain (`maxPresentedChainCerts`), and keep new inventory fields optional so v1 stays backwards compatible. Update `schemas/mcpmap.inventory.v1.schema.json`, `internal/schemacheck` tests, `docs/tls-analysis.md` and `docs/findings.md`.
+- **Action** (`action.yml`, `scripts/action/diff.mjs`): keep it dependency-free (Node 20+ stdlib), passive by default (`mode: plan`), fail closed on invalid/unauthorized scopes, bound webhook retries and download sizes, and make `dry-run` post nothing. Add scenarios to `scripts/action/test-action.py`; tests must use loopback mock servers only.
+- **Workspace** (`internal/workspace`): every path in `workspace.json` must be confined to the workspace directory (including symlinks), engagement names validated, key material never copied, and commands must stay read-only with respect to targets (no network).
+
 ## Code style
 
 - `gofmt -w cmd internal`, `go vet ./...`, `go test ./...`.
@@ -97,11 +118,12 @@ The `doctor` self-test starts local dummy MCP/A2A/OAuth/TLS servers on loopback,
 - [ ] `go test ./...` passes (includes inventory JSON Schema validation).
 - [ ] `go vet ./...` passes.
 - [ ] `python -X utf8 -m py_compile scripts/make-sbom.py` passes when release scripts change.
+- [ ] `python -X utf8 scripts/action/test-action.py bin/mcpmap` passes when the action or runner changes; `node --check scripts/action/diff.mjs` passes.
 - [ ] `schemas/` updated if the inventory format changed.
-- [ ] `go run ./cmd/mcpmap doctor` reports `8/8` (or updated rule count), `status: OK`.
+- [ ] `go run ./cmd/mcpmap doctor` reports `10/10` (or updated rule count), `status: OK`.
 - [ ] No-request and scope/redirect safety tests still pass.
-- [ ] Docs (README, scope, findings, safety, CHANGELOG) updated.
-- [ ] No real scopes, target data, audit logs, credentials or customer information in the PR.
+- [ ] Docs (README, scope, findings, safety, tls-analysis, workspace, CHANGELOG) updated.
+- [ ] No real scopes, target data, audit logs, credentials, real Shodan/Censys exports or customer information in the PR.
 
 ## Community expectations
 

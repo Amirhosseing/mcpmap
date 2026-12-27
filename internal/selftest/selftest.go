@@ -147,6 +147,31 @@ func Run() (Result, error) {
 		Scheme: "https", Port: 443, Path: "/mcp", Kind: inventory.KindMCP, State: inventory.StateReachable, Status: 401,
 		MCP: &inventory.MCPInfo{AuthRequired: true, ServerName: "new-mcp", ServerVersion: "1.0.0"},
 	}
+	// Synthetic TLS observations for ASM-009 (weak key/signature) and ASM-010
+	// (expiring certificate). Both are present in the baseline too so only the
+	// TLS rules fire for them.
+	weakTLS := inventory.Asset{
+		ID: inventory.AssetID("https://legacy-tls.example.test/mcp"), URL: "https://legacy-tls.example.test/mcp", Host: "legacy-tls.example.test",
+		Scheme: "https", Port: 443, Path: "/mcp", Kind: inventory.KindUnknown, State: inventory.StateReachable, Status: 200,
+		TLS: &inventory.TLSInfo{
+			Version: "TLS 1.2", Subject: "CN=legacy-tls.example.test", Issuer: "CN=Legacy SHA1 CA",
+			NotBefore: now.Add(-48 * time.Hour).Format(time.RFC3339), NotAfter: now.Add(365 * 24 * time.Hour).Format(time.RFC3339),
+			SHA256: strings.Repeat("a1", 32), HostnameValid: true, DaysUntilExpiry: 365,
+			LeafKeyType: "RSA", LeafKeyBits: 1024, LeafSignature: "SHA1-RSA",
+			Issues: []string{inventory.TLSIssueWeakKey, inventory.TLSIssueWeakSignature},
+		},
+	}
+	expiringTLS := inventory.Asset{
+		ID: inventory.AssetID("https://expiring-tls.example.test/mcp"), URL: "https://expiring-tls.example.test/mcp", Host: "expiring-tls.example.test",
+		Scheme: "https", Port: 443, Path: "/mcp", Kind: inventory.KindUnknown, State: inventory.StateReachable, Status: 200,
+		TLS: &inventory.TLSInfo{
+			Version: "TLS 1.3", Subject: "CN=expiring-tls.example.test", Issuer: "CN=Demo CA",
+			NotBefore: now.Add(-48 * time.Hour).Format(time.RFC3339), NotAfter: now.Add(5 * 24 * time.Hour).Format(time.RFC3339),
+			SHA256: strings.Repeat("b2", 32), HostnameValid: true, DaysUntilExpiry: 5,
+			LeafKeyType: "ECDSA", LeafKeyBits: 256, LeafSignature: "ECDSA-SHA256",
+			Issues: []string{inventory.TLSIssueExpiringSoon},
+		},
+	}
 	// Baseline: everything except the new MCP asset, and the unauth MCP asset
 	// without its run_shell tool / with auth required (so ASM-008 detects the change).
 	baseline := inventory.Inventory{Schema: inventory.Schema, GeneratedAt: now.Add(-24 * time.Hour).Format(time.RFC3339), Engagement: sc.Engagement}
@@ -161,8 +186,8 @@ func Run() (Result, error) {
 		}
 		baseline.Assets = append(baseline.Assets, cp)
 	}
-	baseline.Assets = append(baseline.Assets, plain)
-	inv.Assets = append(inv.Assets, plain, newMCP)
+	baseline.Assets = append(baseline.Assets, plain, weakTLS, expiringTLS)
+	inv.Assets = append(inv.Assets, plain, newMCP, weakTLS, expiringTLS)
 	inv.Normalize()
 	baseline.Normalize()
 	res.Assets = len(inv.Assets)

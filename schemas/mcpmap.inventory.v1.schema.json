@@ -16,6 +16,11 @@
     "engagement": {
       "type": "string"
     },
+    "sources": {
+      "type": "array",
+      "description": "v0.6 additive: passive discovery/import evidence sources used to build this inventory (for example passive:fixture, import:shodan, import:censys, import:ct-json).",
+      "items": { "type": "string" }
+    },
     "assets": {
       "type": ["array", "null"],
       "description": "Assets sorted by URL then ID. An empty inventory may serialize as null.",
@@ -76,6 +81,11 @@
         "source": {
           "type": "string"
         },
+        "sources": {
+          "type": "array",
+          "description": "v0.6 additive: every evidence source that reported this asset (primary source plus passive imports such as shodan/censys that deduped with it).",
+          "items": { "type": "string" }
+        },
         "server": {
           "type": "string"
         },
@@ -123,6 +133,59 @@
         "self_signed": { "type": "boolean" },
         "expired": { "type": "boolean" },
         "hostname_valid": { "type": "boolean" },
+        "days_until_expiry": { "type": "integer" },
+        "leaf_key_type": {
+          "type": "string",
+          "description": "v0.6 additive: leaf public key type (RSA, ECDSA, Ed25519, DSA, unknown)."
+        },
+        "leaf_key_bits": { "type": "integer", "minimum": 0 },
+        "leaf_signature_algorithm": { "type": "string" },
+        "chain": {
+          "type": "array",
+          "description": "v0.6 additive: certificates presented by the endpoint in wire order (index 0 is the leaf).",
+          "items": { "$ref": "#/$defs/tlsCert" }
+        },
+        "chain_valid": {
+          "type": "boolean",
+          "description": "v0.6 additive: presented chain verifies against system roots or forms a complete self-signed chain; not a statement of hostname trust."
+        },
+        "chain_order_ok": { "type": "boolean" },
+        "chain_verified_by": {
+          "type": "string",
+          "description": "v0.6 additive: how the chain was evaluated (system_roots when it verifies against the host trust store, otherwise not_trusted)."
+        },
+        "issues": {
+          "type": "array",
+          "description": "v0.6 additive: canonical TLS issue tokens (expired, not_yet_valid, expiring_soon, hostname_mismatch, self_signed, weak_key, weak_signature, missing_intermediate, chain_order, chain_invalid, chain_expired, chain_not_yet_valid).",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "tlsCert": {
+      "type": "object",
+      "required": ["index", "subject", "issuer", "not_before", "not_after", "sha256", "is_ca", "self_signed", "days_until_expiry"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "subject": { "type": "string" },
+        "issuer": { "type": "string" },
+        "dns_names": { "type": "array", "items": { "type": "string" } },
+        "ip_addresses": { "type": "array", "items": { "type": "string" } },
+        "not_before": { "type": "string" },
+        "not_after": { "type": "string" },
+        "key_type": { "type": "string" },
+        "key_bits": { "type": "integer", "minimum": 0 },
+        "signature_algorithm": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "is_ca": { "type": "boolean" },
+        "self_signed": { "type": "boolean" },
+        "expired": { "type": "boolean" },
+        "not_yet_valid": { "type": "boolean" },
+        "signed_by_next": { "type": "boolean" },
+        "issuer_of_next": { "type": "boolean" },
+        "order_issue": { "type": "string" },
+        "key_weak": { "type": "boolean" },
+        "signature_weak": { "type": "boolean" },
         "days_until_expiry": { "type": "integer" }
       },
       "additionalProperties": false

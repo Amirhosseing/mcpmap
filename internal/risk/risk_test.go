@@ -137,9 +137,168 @@ func TestBaselineDiffRules(t *testing.T) {
 	}
 }
 
+func TestWeakTLSKeyAndSignatureRule(t *testing.T) {
+	now := time.Now().UTC()
+	future := now.Add(200 * 24 * time.Hour).Format(time.RFC3339)
+	past := now.Add(-48 * time.Hour).Format(time.RFC3339)
+
+	rsa1024 := asset("https://rsa1024.example.test/mcp", "rsa1024.example.test", "https", inventory.KindMCP)
+	rsa1024.TLS = &inventory.TLSInfo{
+		NotBefore: past, NotAfter: future, Issuer: "CN=Good CA", SHA256: strings.Repeat("ab", 32), HostnameValid: true, DaysUntilExpiry: 200,
+		LeafKeyType: "RSA", LeafKeyBits: 1024, LeafSignature: "SHA256-RSA",
+	}
+	sha1 := asset("https://sha1.example.test/mcp", "sha1.example.test", "https", inventory.KindMCP)
+	sha1.TLS = &inventory.TLSInfo{
+		NotBefore: past, NotAfter: future, Issuer: "CN=Good CA", SHA256: strings.Repeat("cd", 32), HostnameValid: true, DaysUntilExpiry: 200,
+		LeafKeyType: "ECDSA", LeafKeyBits: 256, LeafSignature: "SHA1-RSA",
+	}
+	ec224 := asset("https://ec224.example.test/mcp", "ec224.example.test", "https", inventory.KindMCP)
+	ec224.TLS = &inventory.TLSInfo{
+		NotBefore: past, NotAfter: future, Issuer: "CN=Good CA", SHA256: strings.Repeat("ef", 32), HostnameValid: true, DaysUntilExpiry: 200,
+		LeafKeyType: "ECDSA", LeafKeyBits: 224, LeafSignature: "ECDSA-SHA256",
+	}
+	weakIntermediate := asset("https://weak-intermediate.example.test/mcp", "weak-intermediate.example.test", "https", inventory.KindMCP)
+	weakIntermediate.TLS = &inventory.TLSInfo{
+		NotBefore: past, NotAfter: future, Issuer: "CN=Weak CA", SHA256: strings.Repeat("12", 32), HostnameValid: true, DaysUntilExpiry: 200,
+		LeafKeyType: "ECDSA", LeafKeyBits: 256, LeafSignature: "ECDSA-SHA256",
+		Chain: []inventory.TLSCertInfo{
+			{Index: 0, Subject: "CN=weak-intermediate.example.test", Issuer: "CN=Weak SHA1 Intermediate", KeyType: "ECDSA", KeyBits: 256, SignatureAlgo: "ECDSA-SHA256", NotBefore: past, NotAfter: future, DaysUntilExpiry: 200},
+			{Index: 1, Subject: "CN=Weak SHA1 Intermediate", Issuer: "CN=Root", KeyType: "RSA", KeyBits: 1024, SignatureAlgo: "SHA1-RSA", KeyWeak: true, SignatureWeak: true, NotBefore: past, NotAfter: future, DaysUntilExpiry: 200},
+		},
+	}
+	strong := asset("https://strong.example.test/mcp", "strong.example.test", "https", inventory.KindMCP)
+	strong.TLS = &inventory.TLSInfo{
+		NotBefore: past, NotAfter: future, Issuer: "CN=Good CA", SHA256: strings.Repeat("34", 32), HostnameValid: true, DaysUntilExpiry: 200,
+		LeafKeyType: "RSA", LeafKeyBits: 2048, LeafSignature: "SHA256-RSA",
+	}
+	ed := asset("https://ed25519.example.test/mcp", "ed25519.example.test", "https", inventory.KindMCP)
+	ed.TLS = &inventory.TLSInfo{
+		NotBefore: past, NotAfter: future, Issuer: "CN=Good CA", SHA256: strings.Repeat("56", 32), HostnameValid: true, DaysUntilExpiry: 200,
+		LeafKeyType: "Ed25519", LeafKeyBits: 256, LeafSignature: "PureEd25519",
+	}
+	all := []inventory.Asset{rsa1024, sha1, ec224, weakIntermediate, strong, ed}
+	fs := Analyze(inventory.Inventory{Assets: all}, nil)
+	got := map[string]string{}
+	for _, f := range fs {
+		if f.RuleID == "ASM-009" {
+			got[f.URL] = f.Severity + "|" + f.Evidence
+		}
+		if f.RuleID == "ASM-010" || f.RuleID == "ASM-005" {
+			t.Errorf("unexpected %s for %s: %+v", f.RuleID, f.URL, f)
+		}
+	}
+	if len(got) != 4 {
+		t.Fatalf("ASM-009 fired for %d assets, want 4 (rsa1024, sha1, ec224, weakIntermediate): %v", len(got), got)
+	}
+	if _, ok := got[strong.URL]; ok {
+		t.Error("ASM-009 fired for strong RSA-2048/SHA256 certificate")
+	}
+	if _, ok := got[ed.URL]; ok {
+		t.Error("ASM-009 fired for Ed25519 certificate")
+	}
+	if !strings.Contains(got[rsa1024.URL], "1024") || !strings.Contains(got[rsa1024.URL], "RSA") {
+		t.Errorf("rsa1024 evidence = %q", got[rsa1024.URL])
+	}
+	if !strings.Contains(got[sha1.URL], "SHA1-RSA") {
+		t.Errorf("sha1 evidence = %q", got[sha1.URL])
+	}
+	if !strings.Contains(got[ec224.URL], "224") {
+		t.Errorf("ec224 evidence = %q", got[ec224.URL])
+	}
+	if !strings.Contains(got[weakIntermediate.URL], "chain[1]") || !strings.Contains(got[weakIntermediate.URL], "SHA1-RSA") {
+		t.Errorf("weak intermediate evidence = %q", got[weakIntermediate.URL])
+	}
+	for _, ev := range got {
+		if !strings.HasPrefix(ev, "medium|") {
+			t.Errorf("ASM-009 severity = %q, want medium", ev)
+		}
+	}
+}
+
+func TestExpiringMismatchAndChainRule(t *testing.T) {
+	now := time.Now().UTC()
+	past := now.Add(-48 * time.Hour).Format(time.RFC3339)
+	future := now.Add(200 * 24 * time.Hour).Format(time.RFC3339)
+
+	base := func(url string) inventory.Asset {
+		return asset(url, strings.TrimPrefix(url, "https://"), "https", inventory.KindMCP)
+	}
+	healthy := base("https://healthy.example.test/mcp")
+	healthy.Host = "healthy.example.test"
+	healthy.TLS = &inventory.TLSInfo{NotBefore: past, NotAfter: future, Issuer: "CN=Good CA", SHA256: strings.Repeat("aa", 32), HostnameValid: true, DaysUntilExpiry: 200}
+
+	expiring := base("https://expiring.example.test/mcp")
+	expiring.Host = "expiring.example.test"
+	expiring.TLS = &inventory.TLSInfo{NotBefore: past, NotAfter: now.Add(10 * 24 * time.Hour).Format(time.RFC3339), Issuer: "CN=Good CA", SHA256: strings.Repeat("bb", 32), HostnameValid: true, DaysUntilExpiry: 10}
+
+	mismatch := base("https://mismatch.example.test/mcp")
+	mismatch.Host = "mismatch.example.test"
+	mismatch.TLS = &inventory.TLSInfo{NotBefore: past, NotAfter: future, Issuer: "CN=Good CA", SHA256: strings.Repeat("cc", 32), HostnameValid: false, DaysUntilExpiry: 200}
+
+	notYet := base("https://notyet.example.test/mcp")
+	notYet.Host = "notyet.example.test"
+	notYet.TLS = &inventory.TLSInfo{NotBefore: now.Add(24 * time.Hour).Format(time.RFC3339), NotAfter: future, Issuer: "CN=Good CA", SHA256: strings.Repeat("dd", 32), HostnameValid: true, DaysUntilExpiry: 200, Issues: []string{inventory.TLSIssueNotYetValid}}
+
+	missingIntermediate := base("https://missing-intermediate.example.test/mcp")
+	missingIntermediate.Host = "missing-intermediate.example.test"
+	missingIntermediate.TLS = &inventory.TLSInfo{NotBefore: past, NotAfter: future, Issuer: "CN=Unsent Intermediate", SHA256: strings.Repeat("ee", 32), HostnameValid: true, DaysUntilExpiry: 200, Issues: []string{inventory.TLSIssueMissingIntermediate}}
+
+	chainExpiring := base("https://chain-expiring.example.test/mcp")
+	chainExpiring.Host = "chain-expiring.example.test"
+	chainExpiring.TLS = &inventory.TLSInfo{
+		NotBefore: past, NotAfter: future, Issuer: "CN=Shorter Intermediate", SHA256: strings.Repeat("f0", 32), HostnameValid: true, DaysUntilExpiry: 200,
+		Chain: []inventory.TLSCertInfo{
+			{Index: 0, Subject: "CN=chain-expiring.example.test", Issuer: "CN=Shorter Intermediate", NotBefore: past, NotAfter: future, DaysUntilExpiry: 200},
+			{Index: 1, Subject: "CN=Shorter Intermediate", Issuer: "CN=Root", NotBefore: past, NotAfter: now.Add(5 * 24 * time.Hour).Format(time.RFC3339), DaysUntilExpiry: 5},
+		},
+	}
+	// Expired leaf: ASM-005 high only, not ASM-010.
+	expired := base("https://expired.example.test/mcp")
+	expired.Host = "expired.example.test"
+	expired.TLS = &inventory.TLSInfo{Expired: true, NotBefore: past, NotAfter: now.Add(-24 * time.Hour).Format(time.RFC3339), Issuer: "CN=Good CA", SHA256: strings.Repeat("99", 32), HostnameValid: true, DaysUntilExpiry: -1}
+
+	all := []inventory.Asset{healthy, expiring, mismatch, notYet, missingIntermediate, chainExpiring, expired}
+	fs := Analyze(inventory.Inventory{Assets: all}, nil)
+	byURL := map[string]map[string]string{}
+	for _, f := range fs {
+		if byURL[f.URL] == nil {
+			byURL[f.URL] = map[string]string{}
+		}
+		byURL[f.URL][f.RuleID] = f.Severity + "|" + f.Evidence
+	}
+	if _, ok := byURL[healthy.URL]; ok {
+		t.Errorf("healthy certificate produced findings: %v", byURL[healthy.URL])
+	}
+	for _, a := range []inventory.Asset{expiring, mismatch, notYet, chainExpiring} {
+		ev, ok := byURL[a.URL]["ASM-010"]
+		if !ok {
+			t.Errorf("ASM-010 missing for %s: %v", a.URL, byURL[a.URL])
+			continue
+		}
+		if !strings.HasPrefix(ev, "medium|") {
+			t.Errorf("ASM-010 severity for %s = %q, want medium", a.URL, ev)
+		}
+	}
+	if ev := byURL[missingIntermediate.URL]["ASM-010"]; !strings.HasPrefix(ev, "high|") || !strings.Contains(ev, "missing an intermediate") {
+		t.Errorf("missing-intermediate ASM-010 = %q, want high with evidence", ev)
+	}
+	if ev := byURL[chainExpiring.URL]["ASM-010"]; !strings.Contains(ev, "chain[1]") || !strings.Contains(ev, "expires within 30 days") {
+		t.Errorf("chain-expiring ASM-010 = %q", ev)
+	}
+	if ev := byURL[mismatch.URL]["ASM-010"]; !strings.Contains(ev, "does not match hostname mismatch.example.test") {
+		t.Errorf("mismatch ASM-010 = %q", ev)
+	}
+	if _, ok := byURL[expired.URL]["ASM-010"]; ok {
+		t.Errorf("expired leaf should not produce ASM-010: %v", byURL[expired.URL])
+	}
+	if ev := byURL[expired.URL]["ASM-005"]; !strings.HasPrefix(ev, "high|") {
+		t.Errorf("expired ASM-005 = %q, want high", ev)
+	}
+}
+
 func TestRulesAndHelpers(t *testing.T) {
-	if len(Rules()) != 8 {
-		t.Fatalf("rules = %d, want 8", len(Rules()))
+	if len(Rules()) != 10 {
+		t.Fatalf("rules = %d, want 10", len(Rules()))
 	}
 	if !MeetsThreshold("critical", "high") || MeetsThreshold("low", "medium") || MeetsThreshold("critical", "none") {
 		t.Error("MeetsThreshold logic wrong")

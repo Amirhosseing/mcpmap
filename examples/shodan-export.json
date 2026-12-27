@@ -1,0 +1,31 @@
+{
+  "matches": [
+    {
+      "ip_str": "203.0.113.10",
+      "port": 443,
+      "hostnames": ["mcp.demo.test"],
+      "product": "nginx",
+      "http": {"path": "/mcp"},
+      "ssl": {"cert": {"names": ["mcp.demo.test", "*.demo.test"]}}
+    },
+    {
+      "ip_str": "203.0.113.11",
+      "port": 443,
+      "hostnames": ["agents.demo.test"],
+      "ssl": {"cert": {"names": ["agents.demo.test"]}}
+    },
+    {
+      "ip_str": "203.0.113.12",
+      "port": 8080,
+      "hostnames": ["plain.demo.test"],
+      "ssl": null
+    },
+    {
+      "ip_str": "198.51.100.77",
+      "port": 443,
+      "hostnames": ["out-of-scope.example"],
+      "ssl": {"cert": {"names": ["out-of-scope.example"]}}
+    }
+  ],
+  "total": 4
+}

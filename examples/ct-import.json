@@ -1,0 +1,8 @@
+{
+  "entries": [
+    {"name": "ct-mcp.demo.test", "issuer": "CN=Demo CA", "not_before": "2026-01-01T00:00:00Z", "not_after": "2027-01-01T00:00:00Z"},
+    {"name": "mcp.demo.test", "issuer": "CN=Demo CA", "not_before": "2026-01-01T00:00:00Z", "not_after": "2027-01-01T00:00:00Z"},
+    {"name": "*.demo.test", "issuer": "CN=Demo CA"},
+    {"name": "out-of-scope.example", "issuer": "CN=Other"}
+  ]
+}

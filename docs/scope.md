@@ -100,6 +100,75 @@ All limits must be positive. Requests refused by the limiter are logged as `skip
 - Hostnames with no IPs in `resolved` are skipped with a warning.
 - Explicit `endpoints` are always added even when passive discovery finds nothing.
 
+## Passive CT cache (`--ct-cache FILE`)
+
+`scan`/`plan --ct-cache FILE` (and `import --ct-json --ct-cache FILE`) read and
+write a bounded JSON cache (`schema: mcpmap.ct_cache/v1`) of CT results:
+
+```json
+{
+  "schema": "mcpmap.ct_cache/v1",
+  "entries": [
+    {"domain": "demo.test", "source": "certspotter", "names": ["mcp.demo.test"],
+     "fetched_at": "2026-12-27T00:00:00Z", "expires_at": "2026-12-28T00:00:00Z"}
+  ]
+}
+```
+
+- Entries are keyed by `(source, seed domain)`. `source` is the configured CT
+  provider (`certspotter`/`crt.sh`) for live lookups, or `ct-import` for names
+  imported with `--ct-json`.
+- `--ct-cache-ttl` (default `24h`) sets the lifetime of new entries;
+  `--ct-cache-max` (default `512`, maximum `10000`) bounds the number of
+  entries. On write, expired entries are pruned first and the oldest entries
+  are evicted to stay within the bound.
+- Live CT lookups check the cache first: a hit within TTL avoids the
+  third-party request; a miss queries the provider and stores only names at or
+  below the queried seed.
+- A corrupt, oversized (8 MiB limit) or unknown-schema cache file is ignored
+  with a warning and rebuilt on the next write. It never fails a scan.
+- Cache hits are reported as `ct-cached`/`ct-import` evidence in `source`/`sources`.
+
+## Offline CT import (`--ct-json FILE`)
+
+`plan`/`scan --ct-json FILE` (and `mcpmap import --ct-json FILE`) merges
+certificate-transparency names from a local JSON export into passive discovery
+— no CT API is contacted for this input:
+
+```json
+{"entries": [{"name": "mcp.demo.test", "issuer": "CN=Demo CA",
+              "not_before": "2026-01-01T00:00:00Z", "not_after": "2027-01-01T00:00:00Z"}]}
+```
+
+- Only `entries[].name` (and optional `dns_names[]`) are used; wildcards,
+  IP literals and invalid names are ignored. The file is size-capped (16 MiB)
+  and record-capped (20,000); unknown top-level fields are rejected.
+- Names are filtered through the scope. Like fixture/CT names, they become
+  candidates when they resolve (fixture `resolved` or DNS) and are cached under
+  every seed they belong to when `--ct-cache` is set.
+- In fixture mode no network call is made; with `--offline` live CT and DNS
+  calls are disabled for `scan`/`plan` without a fixture.
+
+## Offline Shodan / Censys imports (`--shodan FILE`, `--censys FILE`)
+
+`scan`/`plan --shodan FILE --censys FILE` and `mcpmap import --shodan FILE --censys FILE`
+read **offline export files** (no API calls) and add each in-scope service as a
+candidate asset with `source` `shodan`/`censys`:
+
+- **Shodan:** `{"matches":[{...}]}`, a bare array, or JSON lines. Uses
+  `ip_str`, `port`, `hostnames`/`domains`, `ssl.cert.names` (or `ssl.names`),
+  `http.path`. Records without hostnames fall back to the IP literal.
+- **Censys:** `{"result":{"hits":[...]}}`, `{"hits":[...]}`, `{"results":[...]}`,
+  a bare array, or JSON lines. Uses `ip`, `name`/`names`, `services[].port`,
+  `services[].tls.certificates.leaf.names`.
+- Default ports are omitted from URLs (`https://host/`). `https` is assumed
+  when a port is 443 or TLS data is present, otherwise `http`.
+- Hostnames outside `allowed_domains`/`allowed_cidrs` are skipped and counted.
+  Imported services are never resolved via DNS and are only contacted in
+  active mode with the normal double opt-in.
+- Files are bounded (16 MiB, 20,000 records, 64 hostnames per record) and
+  malformed documents fail with exit `1`.
+
 ## Validation errors you may see
 
 | Error | Fix |

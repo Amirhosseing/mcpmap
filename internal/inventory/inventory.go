@@ -29,10 +29,11 @@ const (
 
 // Inventory is the saved external attack-surface snapshot.
 type Inventory struct {
-	Schema      string  `json:"schema"`
-	GeneratedAt string  `json:"generated_at,omitempty"`
-	Engagement  string  `json:"engagement,omitempty"`
-	Assets      []Asset `json:"assets"`
+	Schema      string   `json:"schema"`
+	GeneratedAt string   `json:"generated_at,omitempty"`
+	Engagement  string   `json:"engagement,omitempty"`
+	Sources     []string `json:"sources,omitempty"`
+	Assets      []Asset  `json:"assets"`
 }
 
 // Asset is one discovered endpoint, candidate or AI-agent surface.
@@ -48,6 +49,7 @@ type Asset struct {
 	State      string            `json:"state"`
 	Status     int               `json:"status,omitempty"`
 	Source     string            `json:"source,omitempty"`
+	Sources    []string          `json:"sources,omitempty"`
 	Server     string            `json:"server,omitempty"`
 	Headers    map[string]string `json:"headers,omitempty"`
 	TLS        *TLSInfo          `json:"tls,omitempty"`
@@ -59,6 +61,10 @@ type Asset struct {
 }
 
 // TLSInfo is the passive TLS certificate/connection observation.
+//
+// The first group of fields is the v0.1 leaf-certificate summary (unchanged).
+// Chain, ChainValid, Issues and LeafKey* are additive v0.6 fields populated by
+// active probes (and accepted from imported inventories).
 type TLSInfo struct {
 	Version         string   `json:"version,omitempty"`
 	Cipher          string   `json:"cipher,omitempty"`
@@ -71,6 +77,42 @@ type TLSInfo struct {
 	SelfSigned      bool     `json:"self_signed,omitempty"`
 	Expired         bool     `json:"expired,omitempty"`
 	HostnameValid   bool     `json:"hostname_valid"`
+	DaysUntilExpiry int      `json:"days_until_expiry"`
+
+	// v0.6 additive fields.
+	LeafKeyType     string        `json:"leaf_key_type,omitempty"`
+	LeafKeyBits     int           `json:"leaf_key_bits,omitempty"`
+	LeafSignature   string        `json:"leaf_signature_algorithm,omitempty"`
+	Chain           []TLSCertInfo `json:"chain,omitempty"`
+	ChainValid      *bool         `json:"chain_valid,omitempty"`
+	ChainOrderOK    *bool         `json:"chain_order_ok,omitempty"`
+	ChainVerifiedBy string        `json:"chain_verified_by,omitempty"`
+	Issues          []string      `json:"issues,omitempty"`
+}
+
+// TLSCertInfo is one certificate as presented by the endpoint, in wire order
+// (index 0 is the leaf). Only parsed metadata is stored, never raw DER.
+type TLSCertInfo struct {
+	Index           int      `json:"index"`
+	Subject         string   `json:"subject"`
+	Issuer          string   `json:"issuer"`
+	DNSNames        []string `json:"dns_names,omitempty"`
+	IPAddresses     []string `json:"ip_addresses,omitempty"`
+	NotBefore       string   `json:"not_before"`
+	NotAfter        string   `json:"not_after"`
+	KeyType         string   `json:"key_type,omitempty"`
+	KeyBits         int      `json:"key_bits,omitempty"`
+	SignatureAlgo   string   `json:"signature_algorithm,omitempty"`
+	SHA256          string   `json:"sha256"`
+	IsCA            bool     `json:"is_ca"`
+	SelfSigned      bool     `json:"self_signed"`
+	Expired         bool     `json:"expired,omitempty"`
+	NotYetValid     bool     `json:"not_yet_valid,omitempty"`
+	SignedByNext    *bool    `json:"signed_by_next,omitempty"`
+	IssuerOfNext    bool     `json:"issuer_of_next,omitempty"`
+	OrderIssue      string   `json:"order_issue,omitempty"`
+	KeyWeak         bool     `json:"key_weak,omitempty"`
+	SignatureWeak   bool     `json:"signature_weak,omitempty"`
 	DaysUntilExpiry int      `json:"days_until_expiry"`
 }
 
@@ -130,6 +172,7 @@ func (inv *Inventory) Normalize() {
 	if inv.Schema == "" {
 		inv.Schema = Schema
 	}
+	inv.Sources = uniqueSorted(inv.Sources)
 	seen := map[string]bool{}
 	out := inv.Assets[:0]
 	for _, a := range inv.Assets {
@@ -140,6 +183,16 @@ func (inv *Inventory) Normalize() {
 			a.ID = AssetID(a.URL)
 		}
 		a.IPs = uniqueSorted(a.IPs)
+		// Sources lists the atomic evidence labels (source split on "+", plus
+		// any explicit extra sources such as imported Shodan/Censys evidence).
+		if a.Source != "" {
+			for _, part := range strings.Split(a.Source, "+") {
+				if part = strings.TrimSpace(part); part != "" {
+					a.Sources = append(a.Sources, part)
+				}
+			}
+		}
+		a.Sources = uniqueSorted(a.Sources)
 		key := a.ID + "|" + a.URL
 		if seen[key] {
 			continue
@@ -158,6 +211,10 @@ func (inv *Inventory) Normalize() {
 				a.Headers = h
 			}
 		}
+		if a.TLS != nil {
+			a.TLS.DNSNames = uniqueSorted(a.TLS.DNSNames)
+			a.TLS.Issues = uniqueSorted(a.TLS.Issues)
+		}
 		out = append(out, a)
 	}
 	inv.Assets = out
@@ -167,6 +224,24 @@ func (inv *Inventory) Normalize() {
 		}
 		return inv.Assets[i].ID < inv.Assets[j].ID
 	})
+}
+
+// MergeAssetSources records extra passive evidence sources (for example
+// "shodan" or "censys") on an existing asset without overwriting the primary
+// source. It is used when imported candidates dedupe with discovered assets.
+func MergeAssetSources(a *Asset, sources ...string) {
+	if a == nil {
+		return
+	}
+	if a.Source != "" {
+		for _, part := range strings.Split(a.Source, "+") {
+			if part = strings.TrimSpace(part); part != "" {
+				a.Sources = append(a.Sources, part)
+			}
+		}
+	}
+	a.Sources = append(a.Sources, sources...)
+	a.Sources = uniqueSorted(a.Sources)
 }
 
 func uniqueSorted(in []string) []string {

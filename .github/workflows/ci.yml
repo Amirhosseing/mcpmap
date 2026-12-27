@@ -31,8 +31,23 @@ jobs:
         run: go vet ./...
       - name: Unit and CLI tests (local servers / fixtures only)
         run: go test ./...
-      - name: Offline doctor self-test (8/8 rules, no public network)
+      - name: Offline doctor self-test (10/10 rules, no public network)
         run: go run ./cmd/mcpmap doctor
+
+  action-test:
+    name: baseline diff action test (local mock API, loopback only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Build mcpmap
+        run: go build -o bin/mcpmap ./cmd/mcpmap
+      - name: Test the baseline diff action against a mock API and webhook on 127.0.0.1
+        run: python3 scripts/action/test-action.py bin/mcpmap
 
   plan-demo:
     name: offline plan demo (no target traffic)

@@ -2,8 +2,8 @@
 """Refresh MCPMap Homebrew, Scoop and winget manifests from release checksums.
 
 Usage:
-  python3 scripts/update_packaging.py --version 0.5.1 --checksums dist/checksums.txt
-  python3 scripts/update_packaging.py --version 0.5.1 --checksums dist/checksums.txt --check
+  python3 scripts/update_packaging.py --version 0.6.0 --checksums dist/checksums.txt
+  python3 scripts/update_packaging.py --version 0.6.0 --checksums dist/checksums.txt --check
 """
 
 import argparse

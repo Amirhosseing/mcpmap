@@ -108,3 +108,20 @@ on from the last entry). It refuses to append to a tampered log or to a legacy
 pre-v0.5 unchained log; use a new `--audit` path for those, or archive them as
 read-only historical evidence. Reusing the same path across runs produces one
 continuous chain.
+
+### Audit logs in workspaces and CI
+
+- `mcpmap workspace add DIR --name ENG --scope FILE --audit audit.jsonl` copies
+  the audit log into `DIR/ENG/audit.jsonl` unchanged. `mcpmap workspace list`
+  re-verifies the hash chain of every registered audit log and reports
+  `audit_entries`, `audit_valid`, `audit_head` (and `broken` in text output,
+  with a warning naming the first broken entry). A broken chain is reported,
+  never silently accepted.
+- The baseline-diff action (`action.yml`) passes `audit-file` to `mcpmap scan
+  --audit` only in `mode: active`; passive and plan modes send no requests and
+  therefore write no audit entries. Audit entries are unchanged by v0.6.0:
+  passive imports (`--shodan`, `--censys`, `--ct-json`), CT cache reads/writes
+  and workspace operations make no target requests and are not audit events.
+- Copying an audit log does not extend it; continue an engagement's chain by
+  running `mcpmap scan --audit <workspace>/<ENG>/audit.jsonl ...` (the existing
+  chain is verified and continued).

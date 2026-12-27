@@ -3,9 +3,7 @@ package probe
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -249,44 +247,6 @@ func (p *Prober) applyHTTP(a *inventory.Asset, resp *http.Response, host string)
 	}
 	if resp.TLS != nil {
 		a.TLS = tlsInfo(resp.TLS, host, p.now())
-	}
-}
-
-func tlsInfo(state *tls.ConnectionState, host string, now time.Time) *inventory.TLSInfo {
-	if state == nil || len(state.PeerCertificates) == 0 {
-		return nil
-	}
-	cert := state.PeerCertificates[0]
-	sum := sha256.Sum256(cert.Raw)
-	info := &inventory.TLSInfo{
-		Version:       tlsVersionName(state.Version),
-		Cipher:        tls.CipherSuiteName(state.CipherSuite),
-		Subject:       cert.Subject.String(),
-		Issuer:        cert.Issuer.String(),
-		DNSNames:      append([]string(nil), cert.DNSNames...),
-		NotBefore:     cert.NotBefore.UTC().Format(time.RFC3339),
-		NotAfter:      cert.NotAfter.UTC().Format(time.RFC3339),
-		SHA256:        hex.EncodeToString(sum[:]),
-		SelfSigned:    bytes.Equal(cert.RawSubject, cert.RawIssuer),
-		Expired:       now.After(cert.NotAfter),
-		HostnameValid: cert.VerifyHostname(host) == nil,
-	}
-	info.DaysUntilExpiry = int(cert.NotAfter.Sub(now).Hours() / 24)
-	return info
-}
-
-func tlsVersionName(v uint16) string {
-	switch v {
-	case tls.VersionTLS13:
-		return "TLS 1.3"
-	case tls.VersionTLS12:
-		return "TLS 1.2"
-	case tls.VersionTLS11:
-		return "TLS 1.1"
-	case tls.VersionTLS10:
-		return "TLS 1.0"
-	default:
-		return fmt.Sprintf("0x%04x", v)
 	}
 }
 

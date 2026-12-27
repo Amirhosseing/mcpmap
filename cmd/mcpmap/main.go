@@ -69,6 +69,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdVerify(rest, stdout, stderr)
 	case "init-scope":
 		return cmdInitScope(rest, stdout, stderr)
+	case "import":
+		return cmdImport(rest, stdout, stderr)
+	case "workspace":
+		return cmdWorkspace(rest, stdout, stderr)
 	case "detections":
 		return cmdDetections(rest, stdout, stderr)
 	case "doctor":
@@ -98,7 +102,9 @@ Commands:
   init-scope   Write a template scope.yaml to fill in and get authorized
   plan         Discover hosts and candidates without sending any probe traffic
   scan         Discover, optionally probe with --active, analyze and report
+  import       Convert offline Shodan/Censys/CT JSON exports into passive candidates (no network)
   diff         Compare two saved inventory files
+  workspace    Manage a multi-engagement workspace (init, add, list, diff)
   audit verify Verify the hash chain of an audit JSONL log (detects tampering/reordering/truncation)
   keygen       Generate an Ed25519 key pair for signing inventories/audit logs
   sign         Sign a file (inventory JSON or audit JSONL) into a detached <file>.sig
@@ -110,6 +116,8 @@ Commands:
 Examples:
   mcpmap init-scope --output scope.yaml
   mcpmap plan --scope scope.yaml --passive-fixture passive.json --out html --output plan.html
+  mcpmap plan --scope scope.yaml --shodan shodan.json --censys censys.json --out json
+  mcpmap import --shodan shodan.json --censys censys.json --scope scope.yaml --out json
   mcpmap scan --scope scope.yaml --passive-fixture passive.json --active \
               --audit audit.jsonl --out json --output report.json --fail-on high
   mcpmap scan --scope scope.yaml --active --save-inventory inventory.json \
@@ -117,6 +125,9 @@ Examples:
   mcpmap diff previous-inventory.json inventory.json
   mcpmap audit verify audit.jsonl --expect-head <hash>
   mcpmap diff --require-signature --public-key mcpmap-public.pem old.json new.json
+  mcpmap workspace init ws && mcpmap workspace add ws --name ACME --scope scope.yaml
+  mcpmap workspace list ws
+  mcpmap workspace diff ws --from ACME --to BETA
 
 Exit codes:
   0  success
@@ -238,6 +249,13 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	verifySigs := fs.Bool("verify-signatures", false, "alias for --require-signature")
 	signingKey := fs.String("signing-key", "", "Ed25519 private key PEM used to sign --save-inventory output")
 	nowFlag := fs.String("now", "", "fixed RFC3339 timestamp for generated_at/observed_at (testing/reproducibility)")
+	ctCachePath := fs.String("ct-cache", "", "bounded TTL JSON cache for passive CT lookups (read on start, written after discovery)")
+	ctCacheTTL := fs.Duration("ct-cache-ttl", discover.DefaultCTCacheTTL, "lifetime of --ct-cache entries")
+	ctCacheMax := fs.Int("ct-cache-max", discover.DefaultCTCacheMaxEntries, "maximum entries kept in --ct-cache")
+	ctJSONPath := fs.String("ct-json", "", "offline CT import JSON ({\"entries\":[{\"name\":...}]}) merged into candidate discovery")
+	shodanPath := fs.String("shodan", "", "offline Shodan export JSON (passive import, no API calls)")
+	censysPath := fs.String("censys", "", "offline Censys export JSON (passive import, no API calls)")
+	offline := fs.Bool("offline", false, "disable live CT and DNS network calls (seeds, explicit endpoints, imports and cache only)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: mcpmap scan --scope scope.yaml [flags]")
 		fs.PrintDefaults()
@@ -258,6 +276,12 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	}
 	if !validFailOn(*failOn) {
 		return fail(stderr, fmt.Errorf("invalid --fail-on %q", *failOn))
+	}
+	if *ctCacheMax <= 0 || *ctCacheMax > discover.MaxCTCacheEntries {
+		return fail(stderr, fmt.Errorf("invalid --ct-cache-max %d (want 1..%d)", *ctCacheMax, discover.MaxCTCacheEntries))
+	}
+	if *ctCacheTTL <= 0 {
+		return fail(stderr, fmt.Errorf("invalid --ct-cache-ttl %s (want > 0)", *ctCacheTTL))
 	}
 	sc, err := scope.Load(*scopePath)
 	if err != nil {
@@ -339,13 +363,50 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	}
 
 	ctx := context.Background()
-	passive, err := discover.Build(ctx, sc, *fixture, now, nil)
+	var ctCache *discover.CTCache
+	if p := strings.TrimSpace(*ctCachePath); p != "" {
+		ctCache, err = discover.LoadCTCache(p, *ctCacheMax, *ctCacheTTL)
+		if err != nil {
+			return fail(stderr, fmt.Errorf("ct cache: %w", err))
+		}
+		warnings = append(warnings, ctCache.Warnings()...)
+	}
+	passive, err := discover.BuildWithOptions(ctx, sc, *fixture, discover.Options{
+		CTCache: ctCache, ShodanPath: strings.TrimSpace(*shodanPath), CensysPath: strings.TrimSpace(*censysPath),
+		CTJSONPath: strings.TrimSpace(*ctJSONPath), Offline: *offline, Now: now,
+	}, nil)
 	if err != nil {
 		return fail(stderr, fmt.Errorf("passive discovery: %w", err))
 	}
+	if ctCache != nil {
+		if err := ctCache.Save(); err != nil {
+			warnings = append(warnings, fmt.Sprintf("ct cache %s not saved: %v", *ctCachePath, err))
+		}
+	}
 	warnings = append(warnings, passive.Warnings...)
 
-	inv := inventory.Inventory{Schema: inventory.Schema, GeneratedAt: now.Format(time.RFC3339), Engagement: sc.Engagement}
+	inv := inventory.Inventory{Schema: inventory.Schema, GeneratedAt: now.Format(time.RFC3339), Engagement: sc.Engagement, Sources: append([]string(nil), passive.Sources...)}
+	// Extra passive evidence sources per candidate (for example shodan/censys
+	// imports that deduped with a discovered or explicit candidate).
+	candidateSources := map[string][]string{}
+	for _, c := range passive.Candidates {
+		list := append([]string(nil), c.Sources...)
+		for _, part := range strings.Split(c.Source, "+") {
+			if part != "" {
+				list = append(list, part)
+			}
+		}
+		seen := map[string]bool{}
+		var uniq []string
+		for _, s := range list {
+			if s != "" && !seen[s] {
+				seen[s] = true
+				uniq = append(uniq, s)
+			}
+		}
+		sort.Strings(uniq)
+		candidateSources[c.URL] = uniq
+	}
 
 	var audit *probe.Audit
 	var auditOut string
@@ -367,7 +428,9 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 		audit.Log(probe.AuditEntry{Action: "scan_start", Note: fmt.Sprintf("engagement=%s targets=%d source=%s", sc.Engagement, len(passive.Candidates), filepath.Base(*scopePath))})
 		prober = probe.NewProber(sc, audit, func() time.Time { return now })
 		for _, c := range passive.Candidates {
-			inv.Assets = append(inv.Assets, prober.Probe(ctx, c))
+			a := prober.Probe(ctx, c)
+			a.Sources = append([]string(nil), candidateSources[c.URL]...)
+			inv.Assets = append(inv.Assets, a)
 		}
 		audit.Log(probe.AuditEntry{Action: "scan_complete", Note: fmt.Sprintf("assets=%d requests=%d skipped=%d", len(inv.Assets), audit.Requests(), audit.Skipped())})
 	} else {
@@ -379,7 +442,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 			inv.Assets = append(inv.Assets, inventory.Asset{
 				ID: inventory.AssetID(c.URL), URL: c.URL, Host: c.Host, IPs: append([]string(nil), c.IPs...),
 				Scheme: c.Scheme, Port: c.Port, Path: c.Path, Kind: kind, State: inventory.StateCandidate,
-				Source: c.Source, ObservedAt: now.Format(time.RFC3339),
+				Source: c.Source, Sources: append([]string(nil), candidateSources[c.URL]...), ObservedAt: now.Format(time.RFC3339),
 			})
 		}
 	}

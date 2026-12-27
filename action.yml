@@ -1,0 +1,177 @@
+name: "MCPMap Baseline Diff"
+description: >-
+  Scheduled/CI baseline diff for MCPMap: produces a fresh mcpmap.inventory/v1
+  inventory inside an authorized scope file, compares it with a baseline
+  inventory (explicit file or the newest mcpmap-baseline artifact from the
+  default branch), fails when added or changed assets exceed thresholds, and
+  optionally posts a Slack-compatible webhook notification. Passive by default:
+  the default mode "plan" performs zero requests to targets. mode "active"
+  passes --active, and mcpmap only probes when the scope file also sets
+  active_probing: true. Zero npm dependencies; downloads the pinned release
+  archive and verifies its SHA-256 against checksums.txt unless binary is set.
+author: "Amirhosseing"
+branding:
+  icon: "radar"
+  color: "blue"
+
+inputs:
+  scope-file:
+    description: "Authorized MCPMap scope YAML/JSON file, relative to the workspace (required). Must pass authorization validation (accepted, authorized_by, contacts, unexpired valid_until)."
+    required: true
+  mode:
+    description: "plan (default: passive discovery only, zero target requests), passive (discovery, no probes) or active (safe read-only probes; requires active_probing: true in the scope file, otherwise mcpmap stays passive)."
+    required: false
+    default: "plan"
+  version:
+    description: "MCPMap release version to download (e.g. 0.6.0). Ignored when binary is set."
+    required: false
+    default: "0.6.0"
+  binary:
+    description: "Path to a local mcpmap binary, relative to the workspace (skips the release download; useful for air-gapped setups and tests)."
+    required: false
+    default: ""
+  baseline-file:
+    description: "Previous mcpmap.inventory/v1 inventory file, relative to the workspace. When empty, the newest non-expired baseline-artifact from the default branch is downloaded (if available)."
+    required: false
+    default: ""
+  baseline-artifact:
+    description: "Name of the workflow artifact that stores the baseline inventory from pushes to the default branch (requires actions: read to download)."
+    required: false
+    default: "mcpmap-baseline"
+  inventory-file:
+    description: "Path for the new inventory JSON, relative to the workspace."
+    required: false
+    default: "mcpmap-inventory.json"
+  diff-file:
+    description: "Path for the JSON diff (mcpmap diff --out json), relative to the workspace."
+    required: false
+    default: "mcpmap-diff.json"
+  report-file:
+    description: "Path for the mcpmap.report/v1 JSON report, relative to the workspace."
+    required: false
+    default: "mcpmap-report.json"
+  passive-fixture:
+    description: "Optional offline passive-discovery fixture JSON (skips CT/DNS network calls)."
+    required: false
+    default: ""
+  offline:
+    description: "Disable live CT and DNS calls (seeds, explicit endpoints, imports and cache only)."
+    required: false
+    default: "false"
+  ct-cache:
+    description: "Optional bounded TTL CT cache JSON path, relative to the workspace."
+    required: false
+    default: ""
+  audit-file:
+    description: "Optional JSONL audit log path for active mode, relative to the workspace (default: <report>.audit.jsonl when active probes run)."
+    required: false
+    default: ""
+  now:
+    description: "Optional fixed RFC3339 timestamp for reproducible inventories."
+    required: false
+    default: ""
+  max-added:
+    description: "Maximum number of added assets allowed before the step fails (default 0 = any new asset fails)."
+    required: false
+    default: "0"
+  max-changed:
+    description: "Maximum number of changed assets allowed before the step fails (default 0 = any change fails)."
+    required: false
+    default: "0"
+  webhook-url:
+    description: "Optional Slack-compatible incoming webhook URL. Receives a JSON POST with the diff summary (bounded retries; delivery failure is a non-fatal warning). Never sent in dry-run."
+    required: false
+    default: ""
+  dry-run:
+    description: "Produce inventory and diff, write the summary, but never post the webhook and always exit 0 (threshold failures are reported via outputs and annotations)."
+    required: false
+    default: "false"
+  upload-baseline:
+    description: "Upload the new inventory as baseline-artifact on pushes to the default branch (the upload uses the Actions runtime token)."
+    required: false
+    default: "false"
+
+outputs:
+  exit-code:
+    description: "0 within thresholds (or dry-run), 2 thresholds exceeded, 1 error (invalid/unauthorized scope, download or diff failure)."
+    value: ${{ steps.diff.outputs.exit-code }}
+  inventory-file:
+    description: "Path of the new inventory JSON, relative to the workspace."
+    value: ${{ steps.diff.outputs.inventory-file }}
+  diff-file:
+    description: "Path of the JSON diff, relative to the workspace."
+    value: ${{ steps.diff.outputs.diff-file }}
+  report-file:
+    description: "Path of the mcpmap.report/v1 JSON report, relative to the workspace."
+    value: ${{ steps.diff.outputs.report-file }}
+  baseline-used:
+    description: "'true' when a baseline inventory was used (file or artifact)."
+    value: ${{ steps.diff.outputs.baseline-used }}
+  mode:
+    description: "Effective scan mode reported by mcpmap (plan, passive or active)."
+    value: ${{ steps.diff.outputs.mode }}
+  added:
+    description: "Number of added assets."
+    value: ${{ steps.diff.outputs.added }}
+  removed:
+    description: "Number of removed assets."
+    value: ${{ steps.diff.outputs.removed }}
+  changed:
+    description: "Number of changed assets."
+    value: ${{ steps.diff.outputs.changed }}
+  assets:
+    description: "Number of assets in the new inventory."
+    value: ${{ steps.diff.outputs.assets }}
+  would-fail:
+    description: "'true' when thresholds were exceeded (in dry-run this is reported without failing)."
+    value: ${{ steps.diff.outputs.would-fail }}
+  webhook-status:
+    description: "skipped, dry-run, ok:<status> or failed:<reason>."
+    value: ${{ steps.diff.outputs.webhook-status }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run MCPMap baseline diff
+      id: diff
+      continue-on-error: true
+      shell: bash
+      env:
+        INPUT_SCOPE_FILE: ${{ inputs.scope-file }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_BINARY: ${{ inputs.binary }}
+        INPUT_BASELINE_FILE: ${{ inputs.baseline-file }}
+        INPUT_BASELINE_ARTIFACT: ${{ inputs.baseline-artifact }}
+        INPUT_INVENTORY_FILE: ${{ inputs.inventory-file }}
+        INPUT_DIFF_FILE: ${{ inputs.diff-file }}
+        INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        INPUT_PASSIVE_FIXTURE: ${{ inputs.passive-fixture }}
+        INPUT_OFFLINE: ${{ inputs.offline }}
+        INPUT_CT_CACHE: ${{ inputs.ct-cache }}
+        INPUT_AUDIT_FILE: ${{ inputs.audit-file }}
+        INPUT_NOW: ${{ inputs.now }}
+        INPUT_MAX_ADDED: ${{ inputs.max-added }}
+        INPUT_MAX_CHANGED: ${{ inputs.max-changed }}
+        INPUT_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: node "$GITHUB_ACTION_PATH/scripts/action/diff.mjs"
+
+    - name: Upload baseline inventory artifact
+      if: ${{ always() && inputs.upload-baseline == 'true' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.diff.outputs.inventory-file != '' && steps.diff.outputs.exit-code != '1' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ inputs.baseline-artifact }}
+        path: ${{ inputs.inventory-file }}
+        if-no-files-found: ignore
+        overwrite: true
+        retention-days: 30
+
+    - name: Fail on baseline diff thresholds or errors
+      if: ${{ always() && steps.diff.outputs.exit-code != '0' }}
+      shell: bash
+      run: |
+        echo "MCPMap baseline diff finished with exit code ${{ steps.diff.outputs.exit-code }} (0 within thresholds or dry-run, 2 thresholds exceeded, 1 error)." >&2
+        exit 1

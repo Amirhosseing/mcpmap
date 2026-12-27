@@ -2,6 +2,9 @@
   "schema": "mcpmap.inventory/v1",
   "generated_at": "2026-12-17T00:00:00Z",
   "engagement": "DEMO-PLAN-2026",
+  "sources": [
+    "passive:fixture"
+  ],
   "assets": [
     {
       "id": "asset:9fc8a521b825",
@@ -15,7 +18,11 @@
       "path": "/.well-known/agent-card.json",
       "kind": "a2a",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     },
     {
@@ -30,7 +37,11 @@
       "path": "/.well-known/agent.json",
       "kind": "a2a",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     },
     {
@@ -45,7 +56,11 @@
       "path": "/.well-known/oauth-authorization-server",
       "kind": "oauth_metadata",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     },
     {
@@ -60,7 +75,11 @@
       "path": "/.well-known/oauth-protected-resource",
       "kind": "oauth_metadata",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     },
     {
@@ -75,7 +94,11 @@
       "path": "/mcp",
       "kind": "mcp",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     },
     {
@@ -90,7 +113,11 @@
       "path": "/.well-known/agent-card.json",
       "kind": "a2a",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     },
     {
@@ -105,7 +132,11 @@
       "path": "/.well-known/agent.json",
       "kind": "a2a",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     },
     {
@@ -120,7 +151,11 @@
       "path": "/.well-known/oauth-authorization-server",
       "kind": "oauth_metadata",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     },
     {
@@ -135,7 +170,11 @@
       "path": "/.well-known/oauth-protected-resource",
       "kind": "oauth_metadata",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     },
     {
@@ -150,7 +189,11 @@
       "path": "/mcp",
       "kind": "mcp",
       "state": "candidate",
-      "source": "fixture",
+      "source": "ct+fixture",
+      "sources": [
+        "ct",
+        "fixture"
+      ],
       "observed_at": "2026-12-17T00:00:00Z"
     }
   ]
