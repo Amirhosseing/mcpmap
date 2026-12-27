@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -407,7 +408,12 @@ func TestProbeTLSChainOverHandshake(t *testing.T) {
 	// Clock = certificate validity window so the private test certs are current.
 	clock := func() time.Time { return time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC) }
 	p := NewProber(sc, audit, clock)
-	a := p.Probe(context.Background(), candidate(t, srv.URL+"/mcp", inventory.KindMCP))
+	// Dial the in-scope candidate by a name in the certificate SANs (127.0.0.1):
+	// srv.URL may use the IPv6 loopback [::1], which is not in the SAN list.
+	cand := candidate(t, srv.URL+"/mcp", inventory.KindMCP)
+	cand.URL = "https://127.0.0.1:" + strconv.Itoa(cand.Port) + "/mcp"
+	cand.Host = "127.0.0.1"
+	a := p.Probe(context.Background(), cand)
 	if a.TLS == nil {
 		t.Fatalf("TLS info missing: %+v", a)
 	}

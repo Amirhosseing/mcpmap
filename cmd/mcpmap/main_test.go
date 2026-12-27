@@ -1436,6 +1436,15 @@ func TestActiveScanRecordsTLSChainAndRules(t *testing.T) {
 	leafKey := keyRSA(1024)
 	_, leafDER := issue("127.0.0.1", []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")}, false, now.Add(-48*time.Hour), now.Add(365*24*time.Hour), leafKey, x509.SHA1WithRSA, inter, interKey)
 
+	// The TLS certificates above are synthetic test data (a private test root,
+	// RSA-1024/SHA-1). The scan clock is pinned to a date inside their validity
+	// window (2027-06-01) instead of the wall clock so the test is deterministic
+	// on every CI runner regardless of the current date.
+	//
+	// Dial 127.0.0.1 explicitly: the certificate SANs are 127.0.0.1/localhost
+	// (not ::1), and the dial-time guard authorizes literal IP endpoints against
+	// allowed_cidrs (127.0.0.0/8 in baseScopeYAML), so this works on IPv4-only
+	// and dual-stack CI runners alike.
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mcp" {
 			http.NotFound(w, r)
@@ -1449,11 +1458,21 @@ func TestActiveScanRecordsTLSChainAndRules(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	scopePath := activeScopeFile(t, srv.URL+"/mcp", true)
+	// The scope endpoint is an explicit https://127.0.0.1:<port>/mcp URL: the
+	// certificate SANs are 127.0.0.1/localhost (not ::1), and the dial-time guard
+	// authorizes literal IP endpoints against allowed_cidrs (127.0.0.0/8 here),
+	// so this works on IPv4-only and dual-stack CI runners alike.
+	_, port, perr := net.SplitHostPort(srv.Listener.Addr().String())
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	endpoint := "https://127.0.0.1:" + port + "/mcp"
+	scopePath := activeScopeFile(t, endpoint, true)
 	invPath := filepath.Join(dir, "inventory.json")
 	auditPath := filepath.Join(dir, "audit.jsonl")
+	scanTime := now.Format(time.RFC3339)
 	code, out, errOut := runCLI(t, "scan", "--scope", scopePath, "--active", "--audit", auditPath, "--out", "json", "--fail-on", "none",
-		"--save-inventory", invPath, "--now", now.Format(time.RFC3339))
+		"--save-inventory", invPath, "--now", scanTime)
 	if code != 0 {
 		t.Fatalf("active TLS scan code=%d stderr=%s", code, errOut)
 	}
@@ -1507,6 +1526,11 @@ func TestActiveScanRecordsTLSChainAndRules(t *testing.T) {
 	if tlsInfo.Chain[1].Subject != "CN=Legacy Intermediate" || !tlsInfo.Chain[1].IsCA || !tlsInfo.Chain[1].KeyWeak || !tlsInfo.Chain[1].SignatureWeak || tlsInfo.Chain[1].KeyBits != 1024 {
 		t.Errorf("chain[1] = %+v", tlsInfo.Chain[1])
 	}
+	// The probed host is 127.0.0.1, which is in the certificate SANs.
+	if inv.Assets[0].Host != "127.0.0.1" {
+		t.Fatalf("probed host = %q, want 127.0.0.1", inv.Assets[0].Host)
+	}
+	wantIssues := "missing_intermediate,weak_key,weak_signature"
 	if tlsInfo.ChainValid == nil || *tlsInfo.ChainValid {
 		t.Errorf("chain_valid = %v, want false", tlsInfo.ChainValid)
 	}
@@ -1516,9 +1540,11 @@ func TestActiveScanRecordsTLSChainAndRules(t *testing.T) {
 	if tlsInfo.ChainVerifiedBy != "not_trusted" {
 		t.Errorf("chain_verified_by = %q", tlsInfo.ChainVerifiedBy)
 	}
-	wantIssues := "missing_intermediate,weak_key,weak_signature"
 	if strings.Join(tlsInfo.Issues, ",") != wantIssues {
 		t.Errorf("tls.issues = %v, want [%s]", tlsInfo.Issues, wantIssues)
+	}
+	if !tlsInfo.HostnameValid {
+		t.Errorf("hostname_valid = false for host 127.0.0.1 (in SANs)")
 	}
 	if len(tlsInfo.Chain[0].SHA256) != 64 || len(tlsInfo.Chain[1].SHA256) != 64 || tlsInfo.Chain[0].SHA256 == tlsInfo.Chain[1].SHA256 {
 		t.Errorf("chain fingerprints = %q / %q", tlsInfo.Chain[0].SHA256, tlsInfo.Chain[1].SHA256)

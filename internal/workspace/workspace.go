@@ -181,7 +181,9 @@ func (w *Workspace) Find(name string) (*Engagement, error) {
 }
 
 // confinement: resolve path (absolute or relative to base) and ensure it stays
-// inside root. Symlinks are resolved when the file exists.
+// inside root. Symlinks are resolved when the file exists. The root itself is
+// always resolved as well, so a workspace below a symlinked directory (for
+// example macOS /var → /private/var) is not mistaken for an escape.
 func confine(root, base, p string) (string, error) {
 	if strings.TrimSpace(p) == "" {
 		return "", nil
@@ -197,13 +199,15 @@ func confine(root, base, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	checkRoot := absRoot
+	if resolvedRoot, rerr := filepath.EvalSymlinks(absRoot); rerr == nil {
+		checkRoot = resolvedRoot
+	}
 	check := abs
 	if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
 		check = resolved
-	} else if resolvedRoot, rerr2 := filepath.EvalSymlinks(absRoot); rerr2 == nil {
-		absRoot = resolvedRoot
 	}
-	rel, err := filepath.Rel(absRoot, check)
+	rel, err := filepath.Rel(checkRoot, check)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("path %q escapes the workspace directory", p)
 	}
