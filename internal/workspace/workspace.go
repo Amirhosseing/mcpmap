@@ -180,10 +180,34 @@ func (w *Workspace) Find(name string) (*Engagement, error) {
 	return nil, fmt.Errorf("engagement %q not found in workspace %s", name, w.dir)
 }
 
-// confinement: resolve path (absolute or relative to base) and ensure it stays
-// inside root. Symlinks are resolved when the file exists. The root itself is
-// always resolved as well, so a workspace below a symlinked directory (for
-// example macOS /var → /private/var) is not mistaken for an escape.
+// resolveForCompare resolves symlinks in the deepest existing ancestor of an
+// absolute path and re-appends the non-existing path components one by one, so
+// a file that does not exist yet (for example <ws>/<name>/scope.yaml before
+// `add`) compares equal to a workspace root that lives below a symlinked or
+// short-named directory (macOS /var → /private/var, Windows 8.3 names).
+func resolveForCompare(abs string) string {
+	cur := filepath.Clean(abs)
+	var missing []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs)
+		}
+		missing = append(missing, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// confine resolves path (absolute or relative to base) and ensures it stays
+// inside root. Symlinks are resolved for the deepest existing ancestor. The
+// root itself is resolved as well, so a workspace below a symlinked directory
+// (for example macOS /var → /private/var) is not mistaken for an escape.
 func confine(root, base, p string) (string, error) {
 	if strings.TrimSpace(p) == "" {
 		return "", nil
@@ -199,14 +223,8 @@ func confine(root, base, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	checkRoot := absRoot
-	if resolvedRoot, rerr := filepath.EvalSymlinks(absRoot); rerr == nil {
-		checkRoot = resolvedRoot
-	}
-	check := abs
-	if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
-		check = resolved
-	}
+	checkRoot := resolveForCompare(absRoot)
+	check := resolveForCompare(abs)
 	rel, err := filepath.Rel(checkRoot, check)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("path %q escapes the workspace directory", p)
@@ -223,18 +241,11 @@ func (w *Workspace) relToWorkspace(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if resolved, rerr := filepath.EvalSymlinks(absRoot); rerr == nil {
-		absRoot = resolved
-	}
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
 	}
-	check := abs
-	if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
-		check = resolved
-	}
-	rel, err := filepath.Rel(absRoot, check)
+	rel, err := filepath.Rel(resolveForCompare(absRoot), resolveForCompare(abs))
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("path %q is outside workspace %s (copy the file into the workspace first)", p, w.dir)
 	}

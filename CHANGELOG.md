@@ -36,6 +36,8 @@ All notable changes to MCPMap are documented here. The format follows [Keep a Ch
 
 - Discovery: live CT names returned for a seed are now filtered to that seed or its subdomains before being cached or used, and a CT provider failure with imported/cached names available no longer discards them.
 - `mcpmap scan`/`plan` no longer lose secondary evidence labels when candidates from different sources (fixture, CT, imports, explicit endpoints) share a URL; all labels are recorded in `source`/`sources`.
+- Workspace path confinement resolves symlinks in the deepest existing ancestor of a path, so workspaces below symlinked directories (macOS `/var` → `/private/var`) or Windows 8.3 short names resolve correctly while traversal and out-of-workspace symlinks are still rejected.
+- CI: the `test` job captures `go test -count=1 ./...` output and uploads it as an artifact when a runner fails.
 
 ### Tests
 

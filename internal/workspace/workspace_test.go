@@ -274,5 +274,28 @@ func TestWorkspaceConfinementAndInventoryPaths(t *testing.T) {
 		if st.ScopeValid || !strings.Contains(st.ScopeError, "escapes") {
 			t.Errorf("symlink escape status = %+v", st)
 		}
+		// A symlinked workspace root itself must still resolve its own files.
+		rootLink := filepath.Join(t.TempDir(), "ws-link")
+		if err := os.Symlink(dir, rootLink); err == nil {
+			wl, lerr := Open(rootLink)
+			if lerr != nil {
+				t.Fatalf("open via symlinked root: %v", lerr)
+			}
+			if _, rerr := wl.Resolve("ACME/scope.yaml"); rerr != nil {
+				t.Errorf("Resolve under symlinked workspace root: %v", rerr)
+			}
+			if _, rerr := wl.Resolve("../outside.yaml"); rerr == nil {
+				t.Error("Resolve under symlinked root allowed traversal")
+			}
+		}
+	}
+	// Existing and non-existing paths inside the workspace resolve cleanly, and
+	// an existing directory symlink that points outside is refused.
+	writeFile(t, filepath.Join(dir, "ACME", "scope.yaml"), validScope)
+	if _, err := w.Resolve("ACME/scope.yaml"); err != nil {
+		t.Errorf("Resolve existing inside file: %v", err)
+	}
+	if _, err := w.Resolve("NEWENG/deep/scope.yaml"); err != nil {
+		t.Errorf("Resolve non-existing inside path: %v", err)
 	}
 }
